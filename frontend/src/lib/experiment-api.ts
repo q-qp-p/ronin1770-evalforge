@@ -90,6 +90,20 @@ export type RunSummary = {
   total_tokens: number | null;
 };
 
+export type WorkflowStep = 'create' | 'activate' | 'run';
+export type WorkflowOperationStatus = {
+  status: 'completed' | 'failed' | 'not_started' | 'outcome_unknown';
+  workflow_id: string;
+  step: WorkflowStep;
+  experiment_id?: string | null;
+  resource_id?: string;
+};
+
+export type WorkflowHeaders = {
+  workflowId: string;
+  idempotencyKey: string;
+};
+
 export const selectableConfigurations = (items: ProviderConfiguration[]) =>
   items.filter((item) => item.is_active && Boolean(item.model?.trim()));
 
@@ -99,12 +113,25 @@ export async function experimentRequest<T>(
   path = '',
   body?: unknown,
   mutation: 'POST' | 'PATCH' = 'POST',
+  workflow?: WorkflowHeaders,
 ): Promise<T> {
   const method = body === undefined ? 'GET' : mutation;
   const headers = new Headers();
   if (method !== 'GET') {
     headers.set('content-type', 'application/json');
-    headers.set('x-csrf-token', await csrfToken());
+    try {
+      headers.set('x-csrf-token', await csrfToken());
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        cause.code = 'csrf_unavailable';
+        throw cause;
+      }
+      throw new ApiError('network', undefined, 'csrf_unavailable');
+    }
+  }
+  if (workflow) {
+    headers.set('x-workflow-id', workflow.workflowId);
+    headers.set('idempotency-key', workflow.idempotencyKey);
   }
   let response: Response;
   try {
@@ -127,12 +154,40 @@ export async function experimentRequest<T>(
     error.code =
       typeof data?.error?.code === 'string' ? data.error.code : undefined;
     error.requestId = response.headers.get('x-request-id') ?? undefined;
+    const retryAfter = response.headers.get('retry-after');
+    error.retryAfter = retryAfter ? Number(retryAfter) || undefined : undefined;
     throw error;
   }
-  return response.json() as Promise<T>;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError('unknown', response.status, 'response_unreadable');
+  }
+}
+
+export function lookupExperimentOperation(
+  tenantId: string,
+  workflowId: string,
+  step: WorkflowStep,
+  key: string,
+): Promise<WorkflowOperationStatus> {
+  return experimentRequest<WorkflowOperationStatus>(
+    tenantId,
+    'experiments',
+    `/workflows/${encodeURIComponent(workflowId)}/operations/${step}`,
+    undefined,
+    'POST',
+    { workflowId, idempotencyKey: key },
+  );
 }
 
 export async function allConfigurations(
+  tenantId: string,
+): Promise<ProviderConfiguration[]> {
+  return selectableConfigurations(await allConfigurationOptions(tenantId));
+}
+
+export async function allConfigurationOptions(
   tenantId: string,
 ): Promise<ProviderConfiguration[]> {
   const items: ProviderConfiguration[] = [];
@@ -143,6 +198,6 @@ export async function allConfigurations(
       `?limit=100&offset=${offset}`,
     );
     items.push(...page);
-    if (page.length < 100) return selectableConfigurations(items);
+    if (page.length < 100) return items;
   }
 }

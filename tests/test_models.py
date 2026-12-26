@@ -27,6 +27,8 @@ def test_all_domain_tables_are_registered() -> None:
         "experiment_runs",
         "experiment_run_items",
         "experiment_run_models",
+        "experiment_workflows",
+        "experiment_operations",
         "model_responses",
         "rubrics",
         "rubric_versions",

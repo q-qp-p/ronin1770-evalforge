@@ -68,6 +68,25 @@ def test_crud_lifecycle_and_tenant_isolation(client, experiment_db_fixture):  # 
     )
     datasets = f"/api/v1/tenants/{first}/datasets"
     dataset = client.post(datasets, headers=owner, json={"name": "Data"}).json()
+    with sessions() as session:
+        set_identity(session, owner_id)
+        set_tenant(session, UUID(first))
+        from app.db.models import ModelProvider
+
+        provider_id = session.scalar(
+            select(ModelProvider.id).where(ModelProvider.name == "OpenAI")
+        )
+        configuration = ProviderConfiguration(
+            tenant_id=UUID(first),
+            provider_id=provider_id,
+            name="Draft model",
+            model="test-model",
+            encrypted_credentials=b"test",
+            settings={},
+        )
+        session.add(configuration)
+        session.commit()
+        configuration_id = str(configuration.id)
     other_dataset = client.post(
         f"/api/v1/tenants/{second}/datasets", headers=outsider, json={"name": "Other"}
     ).json()
@@ -76,23 +95,54 @@ def test_crud_lifecycle_and_tenant_isolation(client, experiment_db_fixture):  # 
         client.post(
             base,
             headers=owner,
-            json={"name": "Cross", "dataset_id": other_dataset["id"]},
+            json={
+                "name": "Cross",
+                "dataset_id": other_dataset["id"],
+                "provider_configuration_ids": [configuration_id],
+            },
         ).status_code
         == 404
     )
     assert (
         client.post(
-            base, headers=viewer, json={"name": "No", "dataset_id": dataset["id"]}
+            base,
+            headers=viewer,
+            json={
+                "name": "No",
+                "dataset_id": dataset["id"],
+                "provider_configuration_ids": [configuration_id],
+            },
         ).status_code
         == 403
     )
     created = client.post(
-        base, headers=owner, json={"name": "Evaluation", "dataset_id": dataset["id"]}
+        base,
+        headers=owner,
+        json={
+            "name": "Evaluation",
+            "dataset_id": dataset["id"],
+            "provider_configuration_ids": [configuration_id],
+        },
     )
     assert created.status_code == 201, created.text
     experiment = created.json()
     path = f"{base}/{experiment['id']}"
-    assert experiment["status"] == "draft" and experiment["models"] == []
+    assert experiment["status"] == "draft" and len(experiment["models"]) == 1
+    with sessions() as session:
+        set_identity(session, owner_id)
+        set_tenant(session, UUID(first))
+        from app.db.models import Experiment
+
+        historical = Experiment(
+            tenant_id=UUID(first),
+            dataset_id=UUID(dataset["id"]),
+            name="Historical without models",
+            status="draft",
+        )
+        session.add(historical)
+        session.commit()
+        historical_id = historical.id
+    assert client.get(f"{base}/{historical_id}", headers=owner).json()["models"] == []
     assert client.get(base, headers=viewer).json()[0]["id"] == experiment["id"]
     assert client.get(path, headers=outsider).status_code == 404
     assert (
@@ -254,7 +304,8 @@ def test_configuration_locks_are_ordered_and_eligibility_is_checked(monkeypatch)
 
 
 def test_concurrent_configuration_disable_blocks_activation(
-    client, experiment_db_fixture  # noqa: F811
+    client,
+    experiment_db_fixture,  # noqa: F811
 ):
     from threading import Event, Thread
 

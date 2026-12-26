@@ -1,5 +1,6 @@
 """Tenant-scoped experiment configuration and lifecycle."""
 
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -224,8 +225,13 @@ def create_experiment(
     user_id: UUID,
     values: dict,
     settings: Settings | None = None,
+    on_success: Callable[[Experiment], None] | None = None,
 ) -> Experiment:
-    _dataset(session, context, values["dataset_id"])
+    if not values.get("provider_configuration_ids"):
+        raise _error("Choose at least one model.", "experiment_models_empty", 422)
+    dataset = _dataset(session, context, values["dataset_id"], lock=True)
+    if dataset.status != "active":
+        raise _error("Dataset is unavailable.", "experiment_dataset_unavailable", 422)
     experiment = Experiment(
         id=uuid4(),
         tenant_id=context.tenant_id,
@@ -252,6 +258,9 @@ def create_experiment(
         user_id=user_id,
         status="success",
     )
+    if on_success:
+        session.flush()
+        on_success(experiment)
     _commit(session)
     return experiment
 
@@ -263,6 +272,7 @@ def update_experiment(
     experiment_id: UUID,
     changes: dict,
     settings: Settings | None = None,
+    on_success: Callable[[Experiment], None] | None = None,
 ) -> Experiment:
     experiment = get_experiment(session, context, experiment_id, lock=True)
     if experiment.status == "archived":
@@ -344,6 +354,9 @@ def update_experiment(
         user_id=user_id,
         status="success",
     )
+    if on_success:
+        session.flush()
+        on_success(experiment)
     _commit(session)
     return experiment
 

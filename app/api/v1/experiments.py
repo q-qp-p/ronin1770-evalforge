@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tenant experiment management API."""
 
 import asyncio
@@ -5,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.api.v1.authorization import (
@@ -16,6 +17,14 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_browser_permission,
     require_permission,
+)
+from app.core.exceptions import ApplicationError
+from app.tenancy.experiment_workflows import (
+    authorize_workflow,
+    operation_status,
+    prepare,
+    record,
+    record_failure,
 )
 from app.tenancy.experiments import (
     create_experiment,
@@ -55,7 +64,7 @@ class CreateExperiment(BaseModel):
     name: Name
     description: str | None = Field(default=None, max_length=2000)
     dataset_id: UUID
-    provider_configuration_ids: list[UUID] = Field(default_factory=list)
+    provider_configuration_ids: list[UUID] = Field(min_length=1)
 
 
 class UpdateExperiment(BaseModel):
@@ -105,13 +114,93 @@ async def create(
     user: BrowserCurrentUser,
     access: BrowserEditor,
     session: DatabaseSession,
+    workflow_id: Annotated[UUID | None, Header(alias="X-Workflow-Id")] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
-    context = await access()
+    context = await authorize_workflow(access, session, workflow_id is not None)
+    if (workflow_id is None) != (idempotency_key is None):
+        raise ApplicationError(
+            "Workflow ID and operation key are required together.",
+            code="invalid_operation_key",
+            status_code=422,
+        )
 
     def operation():
-        experiment = create_experiment(
-            session, context, user.id, payload.model_dump(), request.app.state.settings
-        )
+        row = None
+        values = payload.model_dump()
+        if workflow_id is not None and idempotency_key is not None:
+            row, replay = prepare(
+                session,
+                context,
+                user.id,
+                workflow_id,
+                "create",
+                idempotency_key,
+                values,
+            )
+            if replay:
+                if replay.get("failed"):
+                    error = replay["body"]["error"]
+                    raise ApplicationError(
+                        error["message"],
+                        code=error["code"],
+                        status_code=replay["status"],
+                    )
+                if "body" in replay:
+                    return replay["body"]
+                try:
+                    return experiment_detail(
+                        session,
+                        context,
+                        get_experiment(session, context, UUID(replay["resource_id"])),
+                    )
+                except ApplicationError:
+                    raise ApplicationError(
+                        "Saved experiment cannot be reconciled automatically.",
+                        code="workflow_reconciliation_required",
+                        status_code=409,
+                    ) from None
+
+        def saved(experiment):
+            if row is not None and idempotency_key is not None:
+                body = ExperimentResponse.model_validate(
+                    experiment_detail(session, context, experiment)
+                ).model_dump(mode="json")
+                record(
+                    session,
+                    row,
+                    "create",
+                    idempotency_key,
+                    values,
+                    None,
+                    experiment.id,
+                    201,
+                    body,
+                )
+
+        try:
+            experiment = create_experiment(
+                session,
+                context,
+                user.id,
+                values,
+                request.app.state.settings,
+                saved if row is not None else None,
+            )
+        except ApplicationError as exc:
+            if row is not None and idempotency_key is not None:
+                record_failure(
+                    session,
+                    context,
+                    user.id,
+                    workflow_id,
+                    "create",
+                    idempotency_key,
+                    values,
+                    None,
+                    exc,
+                )
+            raise
         return experiment_detail(session, context, experiment)
 
     return await asyncio.to_thread(operation)
@@ -156,21 +245,119 @@ async def update(
     user: BrowserCurrentUser,
     access: BrowserEditor,
     session: DatabaseSession,
+    workflow_id: Annotated[UUID | None, Header(alias="X-Workflow-Id")] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
-    context = await access()
+    context = await authorize_workflow(access, session, workflow_id is not None)
+    if (workflow_id is None) != (idempotency_key is None):
+        raise ApplicationError(
+            "Workflow ID and operation key are required together.",
+            code="invalid_operation_key",
+            status_code=422,
+        )
 
     def operation():
-        experiment = update_experiment(
-            session,
-            context,
-            user.id,
-            experiment_id,
-            payload.model_dump(exclude_unset=True),
-            request.app.state.settings,
-        )
+        changes = payload.model_dump(exclude_unset=True)
+        row = None
+        if workflow_id is not None and idempotency_key is not None:
+            if changes != {"status": "active"}:
+                raise ApplicationError(
+                    "Only activation supports workflow replay.",
+                    code="invalid_operation_key",
+                    status_code=422,
+                )
+            row, replay = prepare(
+                session,
+                context,
+                user.id,
+                workflow_id,
+                "activate",
+                idempotency_key,
+                changes,
+                experiment_id,
+            )
+            if replay:
+                if replay.get("failed"):
+                    error = replay["body"]["error"]
+                    raise ApplicationError(
+                        error["message"],
+                        code=error["code"],
+                        status_code=replay["status"],
+                    )
+                if "body" in replay:
+                    return replay["body"]
+                try:
+                    return experiment_detail(
+                        session,
+                        context,
+                        get_experiment(session, context, experiment_id),
+                    )
+                except ApplicationError:
+                    raise ApplicationError(
+                        "Activated experiment cannot be reconciled automatically.",
+                        code="workflow_reconciliation_required",
+                        status_code=409,
+                    ) from None
+
+        def activated(experiment):
+            if row is not None and idempotency_key is not None:
+                body = ExperimentResponse.model_validate(
+                    experiment_detail(session, context, experiment)
+                ).model_dump(mode="json")
+                record(
+                    session,
+                    row,
+                    "activate",
+                    idempotency_key,
+                    changes,
+                    experiment_id,
+                    experiment.id,
+                    200,
+                    body,
+                )
+
+        try:
+            experiment = update_experiment(
+                session,
+                context,
+                user.id,
+                experiment_id,
+                changes,
+                request.app.state.settings,
+                activated if row is not None else None,
+            )
+        except ApplicationError as exc:
+            if row is not None and idempotency_key is not None:
+                record_failure(
+                    session,
+                    context,
+                    user.id,
+                    workflow_id,
+                    "activate",
+                    idempotency_key,
+                    changes,
+                    experiment_id,
+                    exc,
+                )
+            raise
         return experiment_detail(session, context, experiment)
 
     return await asyncio.to_thread(operation)
+
+
+@router.get("/workflows/{workflow_id}/operations/{step}")
+async def lookup_operation(
+    workflow_id: UUID,
+    step: str,
+    user: BrowserCurrentUser,
+    access: BrowserEditor,
+    session: DatabaseSession,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> dict:
+    context = await access()
+    return await asyncio.to_thread(
+        operation_status, session, context, user.id, workflow_id, step, idempotency_key
+    )
 
 
 @router.delete("/{experiment_id}", status_code=204)

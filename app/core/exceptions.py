@@ -20,11 +20,13 @@ class ApplicationError(Exception):
         *,
         code: str = "application_error",
         status_code: int = status.HTTP_400_BAD_REQUEST,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = status_code
+        self.headers = headers or {}
 
 
 class APIContractError(Exception):
@@ -58,11 +60,13 @@ async def application_error_handler(
     _request: Request, exc: ApplicationError
 ) -> JSONResponse:
     """Return errors intentionally raised by application code."""
-    return error_response(
+    response = error_response(
         status_code=exc.status_code,
         code=exc.code,
         message=exc.message,
     )
+    response.headers.update(exc.headers)
+    return response
 
 
 async def api_contract_error_handler(

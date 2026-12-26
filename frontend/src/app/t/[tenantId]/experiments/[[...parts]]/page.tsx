@@ -34,6 +34,7 @@ export default async function ExperimentsPage({
     <ExperimentApp
       key={`${tenantId}:${parts[0] ?? ''}`}
       tenantId={tenantId}
+      userId={session.userId}
       parts={parts}
       canManage={canManage}
     />

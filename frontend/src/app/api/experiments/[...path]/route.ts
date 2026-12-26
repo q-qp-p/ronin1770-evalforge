@@ -8,6 +8,14 @@ function allowed(path: string[], method: string): boolean {
   if (path[1] === 'provider-configurations')
     return path.length === 2 && method === 'GET';
   if (path[1] !== 'experiments') return false;
+  if (
+    path.length === 6 &&
+    path[2] === 'workflows' &&
+    uuid.test(path[3] ?? '') &&
+    path[4] === 'operations' &&
+    ['create', 'activate', 'run'].includes(path[5])
+  )
+    return method === 'GET';
   if (path.length === 2) return method === 'GET' || method === 'POST';
   if (!uuid.test(path[2] ?? '')) return false;
   if (path.length === 3) return method === 'GET' || method === 'PATCH';
@@ -77,6 +85,12 @@ async function proxy(request: NextRequest, path: string[], method: string) {
           ...(request.headers.get('x-csrf-token')
             ? { 'x-csrf-token': request.headers.get('x-csrf-token')! }
             : {}),
+          ...(request.headers.get('x-workflow-id')
+            ? { 'x-workflow-id': request.headers.get('x-workflow-id')! }
+            : {}),
+          ...(request.headers.get('idempotency-key')
+            ? { 'idempotency-key': request.headers.get('idempotency-key')! }
+            : {}),
         },
         body,
         cache: 'no-store',
@@ -96,6 +110,9 @@ async function proxy(request: NextRequest, path: string[], method: string) {
       'cache-control': 'no-store',
       ...(upstream.headers.get('x-request-id')
         ? { 'x-request-id': upstream.headers.get('x-request-id')! }
+        : {}),
+      ...(upstream.headers.get('retry-after')
+        ? { 'retry-after': upstream.headers.get('retry-after')! }
         : {}),
     },
   });

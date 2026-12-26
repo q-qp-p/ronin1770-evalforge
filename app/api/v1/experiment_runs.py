@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Experiment run creation, progress, and results."""
 
 import asyncio
@@ -5,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel
 
 from app.api.v1.authorization import (
@@ -15,6 +16,7 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_browser_permission,
 )
+from app.core.exceptions import ApplicationError
 from app.tenancy.experiment_runs import (
     count_runs,
     create_run,
@@ -24,6 +26,12 @@ from app.tenancy.experiment_runs import (
     list_results,
     list_runs,
     run_summary,
+)
+from app.tenancy.experiment_workflows import (
+    authorize_workflow,
+    prepare,
+    record,
+    record_failure,
 )
 from app.tenancy.permissions import Permission
 
@@ -135,20 +143,102 @@ async def create(
     access: BrowserWriter,
     session: DatabaseSession,
     request: Request,
+    workflow_id: Annotated[UUID | None, Header(alias="X-Workflow-Id")] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> RunResponse:
-    context = await access()
+    context = await authorize_workflow(access, session, workflow_id is not None)
+    if (workflow_id is None) != (idempotency_key is None):
+        raise ApplicationError(
+            "Workflow ID and operation key are required together.",
+            code="invalid_operation_key",
+            status_code=422,
+        )
     settings = request.app.state.settings
-    run = await asyncio.to_thread(
-        create_run,
-        session,
-        context,
-        user.id,
-        experiment_id,
-        settings.max_experiment_combinations,
-        settings.model_adapter_timeout_seconds,
-        settings,
-    )
-    return RunResponse.model_validate(run, from_attributes=True)
+
+    def operation():
+        row = None
+        if workflow_id is not None and idempotency_key is not None:
+            row, replay = prepare(
+                session,
+                context,
+                user.id,
+                workflow_id,
+                "run",
+                idempotency_key,
+                {},
+                experiment_id,
+            )
+            if replay:
+                if replay.get("failed"):
+                    error = replay["body"]["error"]
+                    raise ApplicationError(
+                        error["message"],
+                        code=error["code"],
+                        status_code=replay["status"],
+                    )
+                if "body" in replay:
+                    return RunResponse.model_validate(replay["body"])
+                from app.tenancy.experiment_runs import get_run
+
+                try:
+                    return RunResponse.model_validate(
+                        get_run(
+                            session, context, experiment_id, UUID(replay["resource_id"])
+                        ),
+                        from_attributes=True,
+                    )
+                except ApplicationError:
+                    raise ApplicationError(
+                        "Run cannot be reconciled automatically.",
+                        code="workflow_reconciliation_required",
+                        status_code=409,
+                    ) from None
+
+        def triggered(run):
+            if row is not None and idempotency_key is not None:
+                body = RunResponse.model_validate(run, from_attributes=True).model_dump(
+                    mode="json"
+                )
+                record(
+                    session,
+                    row,
+                    "run",
+                    idempotency_key,
+                    {},
+                    experiment_id,
+                    run.id,
+                    202,
+                    body,
+                )
+
+        try:
+            run = create_run(
+                session,
+                context,
+                user.id,
+                experiment_id,
+                settings.max_experiment_combinations,
+                settings.model_adapter_timeout_seconds,
+                settings,
+                triggered if row is not None else None,
+            )
+        except ApplicationError as exc:
+            if row is not None and idempotency_key is not None:
+                record_failure(
+                    session,
+                    context,
+                    user.id,
+                    workflow_id,
+                    "run",
+                    idempotency_key,
+                    {},
+                    experiment_id,
+                    exc,
+                )
+            raise
+        return RunResponse.model_validate(run, from_attributes=True)
+
+    return await asyncio.to_thread(operation)
 
 
 @router.get("", response_model=list[RunResponse])

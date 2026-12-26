@@ -1,5 +1,6 @@
 """Tenant-scoped experiment execution snapshots and read APIs."""
 
+from collections.abc import Callable
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -57,6 +58,7 @@ def create_run(
     max_combinations: int,
     default_timeout_seconds: float,
     settings: Settings | None = None,
+    on_success: Callable[[ExperimentRun], None] | None = None,
 ) -> ExperimentRun:
     experiment = get_experiment(session, context, experiment_id, lock=True)
     if experiment.status != "active":
@@ -231,6 +233,8 @@ def create_run(
         user_id=user_id,
         status="success",
     )
+    if on_success:
+        on_success(run)
     session.commit()
     return run
 

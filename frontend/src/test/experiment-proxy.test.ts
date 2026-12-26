@@ -166,3 +166,49 @@ it('forwards paginated combination reads with the browser cookie', async () => {
   expect(fetchMock.mock.calls[0][1].headers.cookie).toBe('session=opaque');
   expect(fetchMock.mock.calls[0][1].headers.authorization).toBeUndefined();
 });
+
+it('forwards workflow keys on mutation and tenant-scoped lookup', async () => {
+  vi.stubEnv('API_INTERNAL_ORIGIN', 'https://internal.example');
+  const fetchMock = vi.fn().mockResolvedValue(
+    new Response('{"error":{"code":"operation_in_progress"}}', {
+      status: 409,
+      headers: { 'retry-after': '1' },
+    }),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  const path = [tenant, 'experiments', 'workflows', id, 'operations', 'create'];
+  const lookup = await GET(
+    new NextRequest(`https://app.example/api/experiments/${path.join('/')}`, {
+      headers: { cookie: 'session=opaque', 'idempotency-key': 'create-key' },
+    }),
+    context(path),
+  );
+  expect(lookup.status).toBe(409);
+  expect(lookup.headers.get('retry-after')).toBe('1');
+  expect(fetchMock.mock.calls[0][1].headers['idempotency-key']).toBe(
+    'create-key',
+  );
+
+  const creation = await POST(
+    new NextRequest(
+      `https://app.example/api/experiments/${tenant}/experiments`,
+      {
+        method: 'POST',
+        headers: {
+          origin: 'https://app.example',
+          'content-type': 'application/json',
+          'x-csrf-token': 'csrf',
+          'x-workflow-id': id,
+          'idempotency-key': 'create-key',
+        },
+        body: '{}',
+      },
+    ),
+    context([tenant, 'experiments']),
+  );
+  expect(creation.status).toBe(409);
+  expect(fetchMock.mock.calls[1][1].headers['x-workflow-id']).toBe(id);
+  expect(fetchMock.mock.calls[1][1].headers['idempotency-key']).toBe(
+    'create-key',
+  );
+});
