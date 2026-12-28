@@ -246,6 +246,36 @@ export function ExperimentRuns({
     };
   }, [loadRun]);
   useEffect(() => {
+    queueMicrotask(() => {
+      setPage(null);
+      setDetail(null);
+    });
+  }, [selectedId]);
+  useEffect(() => {
+    if (
+      !selectedId ||
+      run?.id !== selectedId ||
+      !['pending', 'running'].includes(run.status)
+    )
+      return;
+    let active = true;
+    let pending = false;
+    const check = () => {
+      if (!active || document.hidden || pending) return;
+      pending = true;
+      void loadRun().finally(() => {
+        pending = false;
+      });
+    };
+    const timer = window.setInterval(check, 3000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [selectedId, run?.id, run?.status, loadRun]);
+  useEffect(() => {
     const sequence = pageSequence;
     queueMicrotask(() => {
       void loadPage();
@@ -343,7 +373,7 @@ export function ExperimentRuns({
           Next runs
         </button>
       </div>
-      {selectedId && run && (
+      {selectedId && run?.id === selectedId && (
         <div className="space-y-4 border-t border-[var(--border)] pt-4">
           <h4 className="font-semibold">Run {run.id}</h4>
           <div className="flex gap-2" role="tablist">

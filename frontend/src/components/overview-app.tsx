@@ -22,6 +22,7 @@ type Activity = {
   resource_id: string;
   occurred_at: string;
   status: string | null;
+  experiment_name: string | null;
   href: string | null;
 };
 type Progress = {
@@ -200,13 +201,16 @@ export function OverviewApp({
               key={`${item.type}:${item.resource_id}`}
               className="border-b border-[var(--border)] pb-2"
             >
-              {item.href ? (
-                <Link className="underline" href={item.href}>
-                  Run · {item.status}
-                </Link>
-              ) : (
-                <span>Review submitted</span>
-              )}
+              {(() => {
+                const label = `${item.type === 'run' ? `Run ${item.status ?? 'updated'}` : 'Review submitted'} · ${item.experiment_name ?? 'Experiment unavailable'} · #${item.resource_id.slice(0, 8)}`;
+                return item.href ? (
+                  <Link className="underline" href={item.href}>
+                    {label}
+                  </Link>
+                ) : (
+                  <span>{label}</span>
+                );
+              })()}
               <time className="ml-2 text-sm" dateTime={item.occurred_at}>
                 {new Date(item.occurred_at).toLocaleString()}
               </time>

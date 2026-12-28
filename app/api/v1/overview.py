@@ -15,7 +15,13 @@ from app.api.v1.authorization import (
     TenantAuthorization,
     require_browser_permission,
 )
-from app.db.models import EvaluationSubmission, Experiment, ExperimentRun
+from app.db.models import (
+    EvaluationAssignment,
+    EvaluationSubmission,
+    EvaluationTask,
+    Experiment,
+    ExperimentRun,
+)
 from app.tenancy.permissions import Permission, has_permission
 
 router = APIRouter(
@@ -52,6 +58,7 @@ class ActivityItem(BaseModel):
     type: Literal["run", "review_submission"]
     resource_id: UUID
     experiment_id: UUID | None = None
+    experiment_name: str | None = None
     occurred_at: datetime
     status: str | None = None
     href: str | None = None
@@ -106,7 +113,12 @@ async def activity(
             func.coalesce(ExperimentRun.completed_at, ExperimentRun.created_at),
         )
         runs = session.execute(
-            select(ExperimentRun, milestone.label("occurred_at"))
+            select(ExperimentRun, Experiment.name, milestone.label("occurred_at"))
+            .outerjoin(
+                Experiment,
+                (Experiment.tenant_id == ExperimentRun.tenant_id)
+                & (Experiment.id == ExperimentRun.experiment_id),
+            )
             .where(ExperimentRun.tenant_id == context.tenant_id)
             .order_by(milestone.desc(), ExperimentRun.id.desc())
             .limit(limit)
@@ -116,15 +128,41 @@ async def activity(
                 type="run",
                 resource_id=run.id,
                 experiment_id=run.experiment_id,
+                experiment_name=name,
                 occurred_at=occurred_at,
                 status=run.status,
                 href=f"/t/{context.tenant_id}/experiments/{run.experiment_id}/runs/{run.id}",
             )
-            for run, occurred_at in runs
+            for run, name, occurred_at in runs
         ]
         if has_permission(context.role, Permission.MANAGE_ASSIGNMENTS):
-            submissions = session.scalars(
-                select(EvaluationSubmission)
+            submissions = session.execute(
+                select(
+                    EvaluationSubmission,
+                    EvaluationAssignment,
+                    ExperimentRun,
+                    Experiment.name,
+                )
+                .outerjoin(
+                    EvaluationTask,
+                    (EvaluationTask.tenant_id == EvaluationSubmission.tenant_id)
+                    & (EvaluationTask.id == EvaluationSubmission.task_id),
+                )
+                .outerjoin(
+                    EvaluationAssignment,
+                    (EvaluationAssignment.tenant_id == EvaluationTask.tenant_id)
+                    & (EvaluationAssignment.id == EvaluationTask.assignment_id),
+                )
+                .outerjoin(
+                    ExperimentRun,
+                    (ExperimentRun.tenant_id == EvaluationAssignment.tenant_id)
+                    & (ExperimentRun.id == EvaluationAssignment.run_id),
+                )
+                .outerjoin(
+                    Experiment,
+                    (Experiment.tenant_id == ExperimentRun.tenant_id)
+                    & (Experiment.id == ExperimentRun.experiment_id),
+                )
                 .where(EvaluationSubmission.tenant_id == context.tenant_id)
                 .order_by(
                     EvaluationSubmission.submitted_at.desc(),
@@ -135,10 +173,18 @@ async def activity(
             items.extend(
                 ActivityItem(
                     type="review_submission",
-                    resource_id=row.id,
-                    occurred_at=row.submitted_at,
+                    resource_id=submission.id,
+                    experiment_id=run.experiment_id if run else None,
+                    experiment_name=name,
+                    occurred_at=submission.submitted_at,
+                    href=(
+                        f"/t/{context.tenant_id}/experiments/{run.experiment_id}/runs/{run.id}"
+                        if run else
+                        f"/t/{context.tenant_id}/assignments/{assignment.id}"
+                        if assignment else None
+                    ),
                 )
-                for row in submissions
+                for submission, assignment, run, name in submissions
             )
         items.sort(
             key=lambda item: (item.occurred_at, item.type, str(item.resource_id)),

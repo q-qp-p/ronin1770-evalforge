@@ -507,6 +507,12 @@ export function ExperimentApp({
                       .map((model) => `${model.provider} ${model.model_name}`)
                       .join(', ') || 'None'}
                   </p>
+                  <Link
+                    className="inline-block underline"
+                    href={`${base}/${item.id}/runs`}
+                  >
+                    View Runs
+                  </Link>
                 </li>
               ))}
             </ul>
