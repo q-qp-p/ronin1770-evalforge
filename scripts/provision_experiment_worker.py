@@ -1,53 +1,32 @@
-"""Provision an inactive, tenant-specific worker identity with migrator access.
+"""Provision or validate a tenant's experiment worker identity.
 
 Usage: python -m scripts.provision_experiment_worker TENANT_UUID
 """
 
 import argparse
-import secrets
+import logging
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
-from app.core.security import hash_password
+from app.tenancy.experiment_worker_provisioning import provision_experiment_worker
+
+LOGGER = logging.getLogger(__name__)
 
 
 def provision(tenant_id: UUID) -> None:
-    engine = create_engine(get_settings().migration_database_url)
-    email = f"evalforge-worker+{tenant_id}@internal.invalid"
-    with engine.begin() as connection:
-        connection.execute(text("SET LOCAL ROLE evalforge_owner"))
-        connection.execute(
-            text("""
-            INSERT INTO evalforge.users (email, display_name, password_hash, is_active)
-            VALUES (:email, 'Experiment worker', :password_hash, false)
-            ON CONFLICT DO NOTHING
-        """),
-            {"email": email, "password_hash": hash_password(secrets.token_urlsafe(48))},
-        )
-        user_id = connection.scalar(
-            text(
-                "SELECT id FROM evalforge.users "
-                "WHERE email = :email AND is_active = false"
-            ),
-            {"email": email},
-        )
-        if user_id is None:
-            raise RuntimeError("Worker email is already in use by an active account")
-        role_id = connection.scalar(
-            text("SELECT id FROM evalforge.roles WHERE name = 'viewer'")
-        )
-        if role_id is None:
-            raise RuntimeError("Viewer role is missing")
-        connection.execute(
-            text("""
-            INSERT INTO evalforge.memberships (tenant_id, user_id, role_id, status)
-            VALUES (:tenant, :user, :role, 'active')
-            ON CONFLICT (user_id, tenant_id) DO UPDATE SET status = 'active'
-        """),
-            {"tenant": tenant_id, "user": user_id, "role": role_id},
-        )
+    engine = create_engine(get_settings().migration_database_url, poolclass=NullPool)
+    try:
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL ROLE evalforge_owner"))
+            provision_experiment_worker(session, tenant_id)
+            session.commit()
+        LOGGER.info("event=experiment_worker_provisioned tenant=%s", tenant_id)
+    finally:
+        engine.dispose()
 
 
 def main() -> None:

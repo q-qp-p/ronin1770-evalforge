@@ -413,14 +413,13 @@ a failed deployment. A nonzero exit means at least one tenant failed; failures
 are logged and audited without credentials. Tenant creation commits before any
 eligible provider provisioning attempt, so a temporary provisioning failure does
 not fail onboarding. The deployment runner should invoke the command as one
-controlled job, not in each API process. The existing tenant-specific experiment
-worker identity is still required before end-to-end execution; provision it using
-the command below.
+controlled job, not in each API process. New tenants receive the experiment
+worker identity during onboarding. Existing tenants may need targeted backfill.
+
 Existing experiment associations and run snapshots retain their copied model
 name. To use a refreshed model, create a new experiment selecting that
 configuration. Tenant users cannot edit or delete these operator-managed
-configurations through the API. Provision the experiment worker identity for
-the tenant as described below before executing runs.
+configurations through the API.
 
 P2-11 uses committed `pending` runs as its durable PostgreSQL queue. Before
 applying migration `20261217_0011`, rerun `scripts/create_roles.sql` as the
@@ -431,18 +430,47 @@ its PostgreSQL URL. The worker login cannot invoke the API role's broad table
 privileges; a restricted function claims runs across tenants, and normal worker
 queries use tenant-scoped RLS.
 
-Provision an inactive service identity for each tenant before starting its runs:
+Deploy migration `20261228_0022` before the application code that calls
+`evalforge.provision_experiment_worker`. The migration grants the API only
+permission to execute the scoped function. API calls require matching tenant
+context and an active owner membership. Tenant, owner membership, and worker
+provisioning commit together; a failure rolls back onboarding. Environment
+provider provisioning still runs independently after commit.
+
+Backfill an existing tenant using `MIGRATION_DATABASE_URL`:
 
 ```bash
 python -m scripts.provision_experiment_worker TENANT_UUID
 ```
 
-Repeat this command when a new tenant is created. The service account has no
-interactive login. Then start one or more separately managed worker processes:
+Run the command once per existing tenant needing repair. It is repeatable: an
+already correct inactive identity and active viewer membership remain unchanged.
+It fails for an active or conflicting identity, or a suspended or differently
+roled membership. Investigate and repair such records deliberately before
+retrying. Do not run an automatic all-tenant backfill at application startup.
+Record the tenant IDs processed and failures, then inspect the resulting
+identity and membership. The service account has no interactive login. Start
+one or more separately managed worker processes:
 
 ```bash
 python -m app.experiment_worker
 ```
+
+For recovery, confirm the migration is present before retrying failed tenant
+creation. Correct database authorization or integrity failures before retrying;
+use the targeted CLI for legacy tenant repair. To roll back application code,
+deploy the previous API build first. Keep the migration while any newer API
+instance or CLI may call it. Dropping the migration removes the function but
+does not delete provisioned identities or memberships. Human manual QA of both
+creation flows, CLI repeatability, isolation, provider provisioning, and run
+completion is deferred to the end of P4 Epic.
+
+At that QA phase, create a tenant through each API path and inspect the inactive
+worker user and active viewer membership. Launch an experiment in each tenant
+without the CLI, repeat the CLI against a provisioned tenant, and backfill one
+legacy tenant. Verify no duplicate rows, tenant isolation, expected failure
+behavior, and unaffected signup, login, and environment provider setup. Record
+the results and any defects in the P4 manual QA report.
 
 The worker polls every 2 seconds by default, maintains a 120-second lease,
 allows 3 concurrent provider calls, retries a combination at most 3 total

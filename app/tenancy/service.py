@@ -16,6 +16,7 @@ from app.tenancy.environment_provider_provisioning import (
     provision_eligible_tenant,
     record_provisioning_failure,
 )
+from app.tenancy.experiment_worker_provisioning import provision_for_onboarding
 from app.tenancy.permissions import MembershipRole
 
 LOGGER = logging.getLogger(__name__)
@@ -33,6 +34,8 @@ def create_tenant(
         session.add(tenant)
         session.flush()
         session.add(Membership(user_id=user_id, tenant_id=tenant.id, role_id=owner_id))
+        session.flush()
+        provision_for_onboarding(session, tenant.id)
         record_event(
             session,
             action="tenant.create",
@@ -43,6 +46,7 @@ def create_tenant(
             status="success",
         )
         session.commit()
+        LOGGER.info("event=experiment_worker_provisioned tenant=%s", tenant.id)
     except Exception as exc:
         session.rollback()
         record_outcome(

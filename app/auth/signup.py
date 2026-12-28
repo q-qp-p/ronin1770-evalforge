@@ -18,6 +18,7 @@ from app.tenancy.environment_provider_provisioning import (
     provision_eligible_tenant,
     record_provisioning_failure,
 )
+from app.tenancy.experiment_worker_provisioning import provision_for_onboarding
 
 LOGGER = logging.getLogger(__name__)
 
@@ -57,10 +58,14 @@ def signup(
                     )
                     session.flush()
                 break
-            except IntegrityError:
+            except IntegrityError as exc:
+                diagnostic = getattr(exc.orig, "diag", None)
+                if getattr(diagnostic, "constraint_name", None) != "uq_tenants_slug":
+                    raise
                 session.info.pop("rls_tenant_id", None)
         else:
             raise RuntimeError("Could not allocate workspace slug")
+        provision_for_onboarding(session, tenant.id)
         record_event(
             session,
             action="auth.signup",
@@ -71,9 +76,13 @@ def signup(
             status="success",
         )
         session.commit()
+        LOGGER.info("event=experiment_worker_provisioned tenant=%s", tenant.id)
     except IntegrityError as exc:
         session.rollback()
-        raise EmailAlreadyRegistered from exc
+        diagnostic = getattr(exc.orig, "diag", None)
+        if getattr(diagnostic, "constraint_name", None) == "uq_users_email_lower":
+            raise EmailAlreadyRegistered from exc
+        raise
     except Exception:
         session.rollback()
         raise
