@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import * as Dialog from '@radix-ui/react-dialog';
 import { ExperimentActions } from '@/components/experiment-actions';
 import { ExperimentRuns } from '@/components/experiment-runs';
 import { useRouter } from 'next/navigation';
@@ -95,15 +96,19 @@ export function ExperimentApp({
   const [validation, setValidation] = useState('');
   const [currentRun, setCurrentRun] = useState<ExperimentRun | null>(null);
   const [workflow, setWorkflow] = useState<ExperimentWorkflow | null>(null);
+  const [runConfirming, setRunConfirming] = useState(false);
+  const wizardFormRef = useRef<HTMLFormElement>(null);
+  const saveRunButtonRef = useRef<HTMLButtonElement>(null);
+  const wizardConfirmed = useRef(false);
   const workflowRef = useRef<ExperimentWorkflow | null>(null);
   const submitGuard = useRef(false);
-  const savedConfirmed = useRef(false);
+  const [savedConfirmed, setSavedConfirmed] = useState(false);
   const stepHeadingRef = useRef<HTMLHeadingElement>(null);
   const validationRef = useRef<HTMLParagraphElement>(null);
   const apiErrorRef = useRef<HTMLParagraphElement>(null);
   const hasUnsavedChanges =
     id === 'new' &&
-    !savedConfirmed.current &&
+    !savedConfirmed &&
     !workflow?.experimentId &&
     Boolean(name.trim() || description.trim() || datasetId || selected.length);
   const onRunState = useCallback(
@@ -378,7 +383,7 @@ export function ExperimentApp({
         throw new Error('The experiment ID could not be recovered.');
       if (completed.mode === 'save-run' && !completed.runId)
         throw new Error('The run ID could not be recovered.');
-      savedConfirmed.current = true;
+      setSavedConfirmed(true);
       clearExperimentWorkflow(savedWorkflowKey);
       workflowRef.current = null;
       setWorkflow(null);
@@ -419,6 +424,11 @@ export function ExperimentApp({
       );
       return;
     }
+    if (mode === 'save-run' && !wizardConfirmed.current) {
+      setRunConfirming(true);
+      return;
+    }
+    wizardConfirmed.current = false;
     try {
       const started = newExperimentWorkflow(mode, payload());
       persistWorkflow(started);
@@ -565,7 +575,12 @@ export function ExperimentApp({
         </div>
       )}
       {id === 'new' && !loading && (
-        <form onSubmit={create} noValidate className="max-w-2xl space-y-5">
+        <form
+          ref={wizardFormRef}
+          onSubmit={create}
+          noValidate
+          className="max-w-2xl space-y-5"
+        >
           <nav aria-label="Experiment creation steps">
             <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {STEPS.map((label, index) => (
@@ -979,6 +994,7 @@ export function ExperimentApp({
                   Save draft
                 </button>
                 <button
+                  ref={saveRunButtonRef}
                   className={button}
                   type="submit"
                   value="save-run"
@@ -991,6 +1007,38 @@ export function ExperimentApp({
           </div>
         </form>
       )}
+      <Dialog.Root open={runConfirming} onOpenChange={setRunConfirming}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-black/50" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[min(90vw,32rem)] -translate-x-1/2 -translate-y-1/2 rounded bg-[var(--panel)] p-6 shadow-xl">
+            <Dialog.Title className="text-lg font-semibold">
+              Save and run {name}?
+            </Dialog.Title>
+            <Dialog.Description>
+              Dataset:{' '}
+              {datasets.find((item) => item.id === datasetId)?.name ??
+                'Selected dataset'}
+              . Models: {selected.length}. This run may incur provider usage
+              costs.
+            </Dialog.Description>
+            <div className="mt-4 flex gap-2">
+              <Dialog.Close className={button}>Cancel</Dialog.Close>
+              <button
+                className={button}
+                onClick={() => {
+                  wizardConfirmed.current = true;
+                  setRunConfirming(false);
+                  wizardFormRef.current?.requestSubmit(
+                    saveRunButtonRef.current,
+                  );
+                }}
+              >
+                Confirm run
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       {id && id !== 'new' && !loading && experiment && (
         <article className="panel space-y-2 p-4">
           <h2 className="text-xl font-semibold">{experiment.name}</h2>
@@ -1011,6 +1059,7 @@ export function ExperimentApp({
           {canManage && (
             <ExperimentActions
               tenantId={tenantId}
+              userId={userId}
               experiment={experiment}
               onActivated={() => void loadDetail()}
               currentRun={currentRun}

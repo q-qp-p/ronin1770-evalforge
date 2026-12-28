@@ -2,11 +2,11 @@
 """Experiment run creation, progress, and results."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Body, Depends, Header, Query, Request
 from pydantic import BaseModel
 
 from app.api.v1.authorization import (
@@ -33,7 +33,14 @@ from app.tenancy.experiment_workflows import (
     record,
     record_failure,
 )
+from app.tenancy.experiments import get_experiment
 from app.tenancy.permissions import Permission
+from app.tenancy.standalone_run_operations import (
+    find as find_standalone,
+)
+from app.tenancy.standalone_run_operations import (
+    record as record_standalone,
+)
 
 router = APIRouter(
     prefix="/tenants/{tenant_id}/experiments/{experiment_id}/runs",
@@ -143,11 +150,13 @@ async def create(
     access: BrowserWriter,
     session: DatabaseSession,
     request: Request,
+    payload: Annotated[dict | None, Body()] = None,
     workflow_id: Annotated[UUID | None, Header(alias="X-Workflow-Id")] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> RunResponse:
+    payload = payload or {}
     context = await authorize_workflow(access, session, workflow_id is not None)
-    if (workflow_id is None) != (idempotency_key is None):
+    if workflow_id is not None and idempotency_key is None:
         raise ApplicationError(
             "Workflow ID and operation key are required together.",
             code="invalid_operation_key",
@@ -157,6 +166,37 @@ async def create(
 
     def operation():
         row = None
+        standalone_key = None
+        if workflow_id is None and idempotency_key is not None:
+            try:
+                standalone_key = UUID(idempotency_key)
+            except ValueError:
+                raise ApplicationError(
+                    "Invalid operation key.",
+                    code="invalid_operation_key",
+                    status_code=422,
+                ) from None
+            # This row lock serializes same-key attempts across API replicas.
+            get_experiment(session, context, experiment_id, lock=True)
+            prior = find_standalone(
+                session, context, user.id, experiment_id, standalone_key, payload
+            )
+            if prior is not None:
+                if (
+                    prior.response_body is not None
+                    and prior.response_expires_at > datetime.now(timezone.utc)
+                ):
+                    return RunResponse.model_validate(prior.response_body)
+                return RunResponse.model_validate(
+                    get_run(session, context, experiment_id, prior.run_id),
+                    from_attributes=True,
+                )
+        if payload:
+            raise ApplicationError(
+                "Run launch body must be empty.",
+                code="invalid_run_payload",
+                status_code=422,
+            )
         if workflow_id is not None and idempotency_key is not None:
             row, replay = prepare(
                 session,
@@ -178,8 +218,6 @@ async def create(
                     )
                 if "body" in replay:
                     return RunResponse.model_validate(replay["body"])
-                from app.tenancy.experiment_runs import get_run
-
                 try:
                     return RunResponse.model_validate(
                         get_run(
@@ -195,6 +233,19 @@ async def create(
                     ) from None
 
         def triggered(run):
+            if standalone_key is not None:
+                body = RunResponse.model_validate(run, from_attributes=True).model_dump(
+                    mode="json"
+                )
+                record_standalone(
+                    session,
+                    context,
+                    user.id,
+                    experiment_id,
+                    standalone_key,
+                    run.id,
+                    body,
+                )
             if row is not None and idempotency_key is not None:
                 body = RunResponse.model_validate(run, from_attributes=True).model_dump(
                     mode="json"
@@ -220,7 +271,7 @@ async def create(
                 settings.max_experiment_combinations,
                 settings.model_adapter_timeout_seconds,
                 settings,
-                triggered if row is not None else None,
+                triggered if row is not None or standalone_key is not None else None,
             )
         except ApplicationError as exc:
             if row is not None and idempotency_key is not None:
@@ -239,6 +290,32 @@ async def create(
         return RunResponse.model_validate(run, from_attributes=True)
 
     return await asyncio.to_thread(operation)
+
+
+@router.get("/operations/{operation_id}")
+async def standalone_operation_status(
+    experiment_id: UUID,
+    operation_id: UUID,
+    user: BrowserCurrentUser,
+    access: BrowserWriter,
+    session: DatabaseSession,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> dict:
+    context = await access()
+    if idempotency_key != str(operation_id):
+        raise ApplicationError(
+            "Operation key conflicts with lookup.",
+            code="idempotency_conflict",
+            status_code=409,
+        )
+
+    def lookup():
+        row = find_standalone(session, context, user.id, experiment_id, operation_id)
+        if row is None:
+            return {"status": "outcome_unknown"}
+        return {"status": "completed", "run_id": str(row.run_id)}
+
+    return await asyncio.to_thread(lookup)
 
 
 @router.get("", response_model=list[RunResponse])

@@ -130,7 +130,7 @@ export async function experimentRequest<T>(
     }
   }
   if (workflow) {
-    headers.set('x-workflow-id', workflow.workflowId);
+    if (workflow.workflowId) headers.set('x-workflow-id', workflow.workflowId);
     headers.set('idempotency-key', workflow.idempotencyKey);
   }
   let response: Response;

@@ -23,6 +23,7 @@ from app.db.models.evaluation import (
     RubricVersion,
 )
 from app.db.models.experiment_workflow import ExperimentOperation, ExperimentWorkflow
+from app.db.models.standalone_run_operation import StandaloneRunOperation
 from app.db.models.membership import Membership
 from app.db.models.password_reset_token import PasswordResetToken
 from app.db.models.refresh_token import RefreshToken

@@ -21,6 +21,8 @@ function allowed(path: string[], method: string): boolean {
   if (path.length === 3) return method === 'GET' || method === 'PATCH';
   if (path[3] !== 'runs') return false;
   if (path.length === 4) return method === 'GET' || method === 'POST';
+  if (path.length === 6 && path[4] === 'operations' && uuid.test(path[5] ?? ''))
+    return method === 'GET';
   if (path.length === 5 && (uuid.test(path[4]) || path[4] === 'history'))
     return method === 'GET';
   if (path.length === 6 && uuid.test(path[4]))

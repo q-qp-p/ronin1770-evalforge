@@ -23,10 +23,23 @@ def main() -> None:
             text("""
             SELECT
               (SELECT count(*) FROM evalforge.experiment_operations WHERE expires_at < now()),
-              (SELECT count(*) FROM evalforge.experiment_workflows WHERE expires_at < now())
+              (SELECT count(*) FROM evalforge.experiment_workflows WHERE expires_at < now()),
+              (SELECT count(*) FROM evalforge.standalone_run_operations WHERE response_expires_at < now() AND response_body IS NOT NULL),
+              (SELECT count(*) FROM evalforge.standalone_run_operations WHERE expires_at < now())
         """)
         ).one()
         if args.apply:
+            connection.execute(
+                text(
+                    "UPDATE evalforge.standalone_run_operations SET response_body=NULL "
+                    "WHERE response_expires_at < now() AND response_body IS NOT NULL"
+                )
+            )
+            connection.execute(
+                text(
+                    "DELETE FROM evalforge.standalone_run_operations WHERE expires_at < now()"
+                )
+            )
             connection.execute(
                 text(
                     "DELETE FROM evalforge.experiment_operations WHERE expires_at < now()"
@@ -38,7 +51,8 @@ def main() -> None:
                 )
             )
         print(
-            f"expired operations={counts[0]} workflows={counts[1]} applied={args.apply}"
+            f"expired operations={counts[0]} workflows={counts[1]} "
+            f"standalone_responses={counts[2]} standalone_tombstones={counts[3]} applied={args.apply}"
         )
     engine.dispose()
 

@@ -10,6 +10,7 @@ import {
 import { ExperimentActions } from '../components/experiment-actions';
 import { ApiError } from '../lib/api';
 import { experimentRequest } from '../lib/experiment-api';
+import { launchStorageKey } from '../lib/run-launch';
 
 vi.mock('../lib/experiment-api', () => ({ experimentRequest: vi.fn() }));
 const request = vi.mocked(experimentRequest);
@@ -33,6 +34,7 @@ const run = {
 };
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.clearAllMocks();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -48,10 +50,6 @@ it('cancels without a request and guards rapid confirmed clicks', async () => {
           finish = resolve;
         }),
   );
-  const confirm = vi
-    .spyOn(window, 'confirm')
-    .mockReturnValueOnce(false)
-    .mockReturnValue(true);
   render(
     <ExperimentActions
       tenantId="tenant"
@@ -63,17 +61,24 @@ it('cancels without a request and guards rapid confirmed clicks', async () => {
   const button = screen.getByRole('button', { name: 'Run Experiment' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(request).toHaveBeenCalledTimes(1);
   fireEvent.click(button);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm run' }));
   fireEvent.click(button);
-  expect(confirm).toHaveBeenCalledTimes(2);
   expect(
     request.mock.calls.filter((call) => call[3] !== undefined),
   ).toHaveLength(1);
   expect(button.hasAttribute('disabled')).toBe(true);
-  expect(screen.getByRole('status').textContent).toContain('Working');
+  expect(screen.getByRole('status').textContent).toContain('Starting run');
   finish(run);
-  expect(await screen.findByText(/Run: run · pending/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === 'P' &&
+        element.textContent?.includes('Run: run · pending') === true,
+    ),
+  ).toBeTruthy();
   expect(onRunCreated).toHaveBeenCalledWith(run);
   expect(button.hasAttribute('disabled')).toBe(true);
 });
@@ -109,8 +114,8 @@ it('keeps the run disabled after an ambiguous network failure', async () => {
   request
     .mockResolvedValueOnce([])
     .mockRejectedValueOnce(new ApiError('network'))
-    .mockResolvedValueOnce([]);
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
+    .mockResolvedValueOnce({ status: 'outcome_unknown' })
+    .mockResolvedValueOnce(run);
   render(
     <ExperimentActions
       tenantId="tenant"
@@ -121,12 +126,28 @@ it('keeps the run disabled after an ambiguous network failure', async () => {
   const button = screen.getByRole('button', { name: 'Run Experiment' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm run' }));
   expect(await screen.findByRole('alert')).toHaveProperty(
     'textContent',
-    expect.stringContaining('outcome is unknown'),
+    expect.stringContaining('Run status is uncertain'),
   );
   expect(button.hasAttribute('disabled')).toBe(true);
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(
+    request.mock.calls.some((call) => call[2]?.includes('/operations/')),
+  ).toBe(true);
+  await screen.findByRole('button', { name: 'Retry same launch' });
+  const firstKey = request.mock.calls.find((call) => call[3] !== undefined)?.[5]
+    ?.idempotencyKey;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry same launch' }));
+  await waitFor(() =>
+    expect(
+      request.mock.calls.filter((call) => call[3] !== undefined),
+    ).toHaveLength(2),
+  );
+  expect(
+    request.mock.calls.filter((call) => call[3] !== undefined)[1][5]
+      ?.idempotencyKey,
+  ).toBe(firstKey);
 });
 
 it('keeps the run disabled while the server reports an active run', async () => {
@@ -138,7 +159,13 @@ it('keeps the run disabled while the server reports an active run', async () => 
       onActivated={vi.fn()}
     />,
   );
-  expect(await screen.findByText(/Run: run · pending/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === 'P' &&
+        element.textContent?.includes('Run: run · pending') === true,
+    ),
+  ).toBeTruthy();
   expect(
     screen
       .getByRole('button', { name: 'Run Experiment' })
@@ -160,7 +187,13 @@ it('checks later run pages for an older active execution', async () => {
       onActivated={vi.fn()}
     />,
   );
-  expect(await screen.findByText(/Run: run · pending/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === 'P' &&
+        element.textContent?.includes('Run: run · pending') === true,
+    ),
+  ).toBeTruthy();
   expect(request.mock.calls[1][2]).toContain('offset=100');
   expect(
     screen
@@ -176,7 +209,6 @@ it('shows an active-run conflict and refreshes status', async () => {
       new ApiError('conflict', 409, 'experiment_run_active'),
     )
     .mockResolvedValueOnce([run]);
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
   render(
     <ExperimentActions
       tenantId="tenant"
@@ -187,11 +219,18 @@ it('shows an active-run conflict and refreshes status', async () => {
   const button = screen.getByRole('button', { name: 'Run Experiment' });
   await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
   fireEvent.click(button);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm run' }));
   expect(await screen.findByRole('alert')).toHaveProperty(
     'textContent',
     expect.stringContaining('already pending'),
   );
-  expect(await screen.findByText(/Run: run · pending/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === 'P' &&
+        element.textContent?.includes('Run: run · pending') === true,
+    ),
+  ).toBeTruthy();
   expect(button.hasAttribute('disabled')).toBe(true);
 });
 
@@ -213,15 +252,50 @@ it('refreshes an active run before enabling another trigger', async () => {
       onActivated={vi.fn()}
     />,
   );
-  expect(await screen.findByText(/Run: run · pending/)).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_, element) =>
+        element?.tagName === 'P' &&
+        element.textContent?.includes('Run: run · pending') === true,
+    ),
+  ).toBeTruthy();
   await act(async () => {
     tick();
     await Promise.resolve();
   });
-  expect(screen.getByText(/Run: run · completed/)).toBeTruthy();
+  expect(screen.getByText(/completed/)).toBeTruthy();
   expect(
     screen
       .getByRole('button', { name: 'Run Experiment' })
       .hasAttribute('disabled'),
   ).toBe(false);
+});
+
+it('reconciles a persisted launch after remount without another POST', async () => {
+  const key = launchStorageKey('tenant', 'user', 'experiment');
+  localStorage.setItem(
+    key,
+    JSON.stringify({ id: 'operation-1', experimentId: 'experiment' }),
+  );
+  request.mockImplementation(async (_tenant, _resource, path) => {
+    if (path?.includes('/operations/'))
+      return { status: 'completed', run_id: 'run' };
+    if (path?.endsWith('/run')) return run;
+    return [];
+  });
+  const onRunCreated = vi.fn();
+  render(
+    <ExperimentActions
+      tenantId="tenant"
+      userId="user"
+      experiment={experiment}
+      onActivated={vi.fn()}
+      onRunCreated={onRunCreated}
+    />,
+  );
+  await waitFor(() => expect(onRunCreated).toHaveBeenCalledWith(run));
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(
+    request.mock.calls.filter((call) => call[3] !== undefined),
+  ).toHaveLength(0);
 });

@@ -55,6 +55,8 @@ export function ExperimentRuns({
   const detailSequence = useRef(0);
   const pageSequence = useRef(0);
   const polling = useRef(false);
+  const pollDelay = useRef(3000);
+  const nextPollAt = useRef(0);
 
   const loadRuns = useCallback(async () => {
     const sequence = ++listSequence.current;
@@ -91,8 +93,10 @@ export function ExperimentRuns({
         setError('');
         onRunState?.(value);
       }
+      return true;
     } catch (cause) {
       if (sequence === detailSequence.current) setError(errorMessage(cause));
+      return false;
     }
   }, [tenantId, path, selectedId, onRunState]);
 
@@ -171,20 +175,28 @@ export function ExperimentRuns({
   const runStatus = run?.status;
   useEffect(() => {
     if (!selectedId || !runStatus || terminal(runStatus)) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden || polling.current) return;
+    pollDelay.current = 3000;
+    nextPollAt.current = 0;
+    const poll = () => {
+      if (document.hidden || polling.current || Date.now() < nextPollAt.current)
+        return;
       polling.current = true;
-      void Promise.all([loadRun(), loadPage(), loadRuns()]).finally(() => {
-        polling.current = false;
-      });
-    }, 3000);
-    const visible = () => {
-      if (!document.hidden && !polling.current) {
-        polling.current = true;
-        void Promise.all([loadRun(), loadPage(), loadRuns()]).finally(() => {
+      void Promise.all([loadRun(), loadPage(), loadRuns()])
+        .then(([ok]) => {
+          pollDelay.current = ok
+            ? 3000
+            : Math.min(pollDelay.current * 2, 30000);
+          nextPollAt.current = Date.now() + pollDelay.current;
+        })
+        .finally(() => {
           polling.current = false;
         });
-      }
+    };
+    const timer = window.setInterval(() => {
+      poll();
+    }, 3000);
+    const visible = () => {
+      poll();
     };
     document.addEventListener('visibilitychange', visible);
     return () => {
@@ -203,11 +215,14 @@ export function ExperimentRuns({
     setPage(null);
   };
   const progress =
-    run && run.total_combinations
+    run &&
+    run.total_combinations != null &&
+    run.total_combinations > 0 &&
+    run.completed_combinations != null
       ? Math.round(
           ((run.completed_combinations ?? 0) * 100) / run.total_combinations,
         )
-      : 0;
+      : null;
   const rows = page?.items ?? [];
   const renderRow = (item: RunCombination) => (
     <li
@@ -273,14 +288,15 @@ export function ExperimentRuns({
             </Link>{' '}
             · {value.status} · Created {date(value.created_at)} · Started{' '}
             {date(value.started_at)} · Completed {date(value.completed_at)} ·{' '}
-            {value.completed_combinations ?? 0}/{value.total_combinations ?? 0}{' '}
-            complete · {value.failed_combinations ?? 0} failed ·{' '}
-            {value.total_combinations
+            {value.completed_combinations ?? '—'}/
+            {value.total_combinations ?? '—'} complete ·{' '}
+            {value.failed_combinations ?? 0} failed ·{' '}
+            {value.total_combinations && value.completed_combinations != null
               ? Math.round(
                   ((value.completed_combinations ?? 0) * 100) /
                     value.total_combinations,
                 )
-              : 0}
+              : '—'}
             % · {duration(value)}
           </li>
         ))}
@@ -328,17 +344,23 @@ export function ExperimentRuns({
                 {summary?.dataset_item_count ?? '—'}
               </p>
               <p>
-                Expected: {run.total_combinations ?? 0} · Completed:{' '}
-                {run.completed_combinations ?? 0} · Successful:{' '}
-                {run.successful_combinations ?? 0} · Failed:{' '}
-                {run.failed_combinations ?? 0}
+                Expected: {run.total_combinations ?? '—'} · Completed:{' '}
+                {run.completed_combinations ?? '—'} · Successful:{' '}
+                {run.successful_combinations ?? '—'} · Failed:{' '}
+                {run.failed_combinations ?? '—'}
               </p>
-              <p>Progress: {progress}%</p>
+              <p>
+                Progress: {progress == null ? 'Calculating…' : `${progress}%`}
+              </p>
               <progress
-                value={progress}
+                value={progress ?? undefined}
                 max={100}
                 aria-label="Execution progress"
               />
+              {run.status === 'completed' &&
+                (run.failed_combinations ?? 0) > 0 && (
+                  <p role="status">Completed with failures</p>
+                )}
               <p>
                 Created: {date(run.created_at)} · Started:{' '}
                 {date(run.started_at)} · Completed: {date(run.completed_at)} ·

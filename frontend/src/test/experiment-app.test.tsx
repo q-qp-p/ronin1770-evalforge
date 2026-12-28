@@ -118,6 +118,7 @@ it('opens the created run after the existing trigger succeeds', async () => {
   const trigger = await screen.findByRole('button', { name: 'Run Experiment' });
   await waitFor(() => expect(trigger.hasAttribute('disabled')).toBe(false));
   fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm run' }));
   await waitFor(() =>
     expect(push).toHaveBeenCalledWith('/t/tenant/experiments/exp/runs/run-1'),
   );
@@ -230,6 +231,7 @@ it('saves, activates, and triggers one run before opening run details', async ()
     ).toBe(false),
   );
   fireEvent.click(screen.getByRole('button', { name: 'Save & Run' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm run' }));
   await waitFor(() =>
     expect(push).toHaveBeenCalledWith('/t/tenant/experiments/exp/runs/run-1'),
   );
