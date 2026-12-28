@@ -49,6 +49,7 @@ export type RunPage = {
 };
 
 export type RunCombination = {
+  response_id: string | null;
   dataset_item_id: string;
   experiment_run_item_id: string;
   ordinal: number;
@@ -68,6 +69,14 @@ export type RunCombination = {
   attempt_count: number;
   error_code: string | null;
   error_message: string | null;
+};
+
+export type RunResult = RunCombination & {
+  id: string;
+  status: 'completed' | 'failed';
+  latency_ms: number | null;
+  finish_reason: string | null;
+  provider_response_id: string | null;
 };
 
 export type CombinationPage = {

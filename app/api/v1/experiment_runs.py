@@ -17,6 +17,7 @@ from app.api.v1.authorization import (
     require_browser_permission,
 )
 from app.core.exceptions import ApplicationError
+from app.model_adapters.errors import AdapterErrorCode
 from app.tenancy.experiment_runs import (
     count_runs,
     create_run,
@@ -97,9 +98,17 @@ class ResultResponse(BaseModel):
     attempt_count: int
     error_code: str | None
     error_message: str | None
+    prompt: str
+    context: str | None
+    reference_response: str | None
+    ordinal: int
+    provider_configuration_id: UUID | None
+    provider_name: str
+    model_name: str
 
 
 class CombinationResponse(BaseModel):
+    response_id: UUID | None
     dataset_item_id: UUID
     experiment_run_item_id: UUID
     ordinal: int
@@ -418,6 +427,8 @@ async def combinations(
     offset: Annotated[int, Query(ge=0)] = 0,
     experiment_model_id: UUID | None = None,
     status: Literal["pending", "running", "completed", "failed"] | None = None,
+    dataset_item_id: UUID | None = None,
+    error_category: AdapterErrorCode | None = None,
 ) -> CombinationPage:
     context = await access()
     page = await asyncio.to_thread(
@@ -430,6 +441,8 @@ async def combinations(
         offset,
         experiment_model_id,
         status,
+        dataset_item_id,
+        error_category,
     )
     return CombinationPage.model_validate(page)
 

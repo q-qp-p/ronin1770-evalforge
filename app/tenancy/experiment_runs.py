@@ -33,6 +33,14 @@ def _missing() -> ApplicationError:
     )
 
 
+def _safe_error(response: ModelResponse) -> tuple[str | None, str | None]:
+    if response.status != "failed":
+        return None, None
+    code = AdapterErrorCode._value2member_map_.get(response.error_code)
+    safe = code or AdapterErrorCode.UNKNOWN_ERROR
+    return safe.value, SAFE_MESSAGES[safe]
+
+
 def get_run(
     session: Session, context: TenantContext, experiment_id: UUID, run_id: UUID
 ) -> ExperimentRun:
@@ -294,8 +302,8 @@ def list_results(
     query = tenant_scoped(
         select(
             ModelResponse,
-            ExperimentRunItem.dataset_item_id,
-            ExperimentRunModel.experiment_model_id,
+            ExperimentRunItem,
+            ExperimentRunModel,
         )
         .join(
             ExperimentRunItem,
@@ -346,14 +354,21 @@ def list_results(
                     "finish_reason",
                     "provider_response_id",
                     "attempt_count",
-                    "error_code",
-                    "error_message",
                 )
             },
-            "dataset_item_id": dataset_item_id,
-            "experiment_model_id": experiment_model_id,
+            "dataset_item_id": item.dataset_item_id,
+            "experiment_model_id": model.experiment_model_id,
+            "prompt": item.prompt,
+            "context": item.context,
+            "reference_response": item.reference_response,
+            "ordinal": item.ordinal,
+            "provider_configuration_id": model.provider_configuration_id,
+            "provider_name": model.provider_name,
+            "model_name": model.model_name,
+            "error_code": _safe_error(result)[0],
+            "error_message": _safe_error(result)[1],
         }
-        for result, dataset_item_id, experiment_model_id in session.execute(query)
+        for result, item, model in session.execute(query)
     ]
 
 
@@ -383,6 +398,8 @@ def list_combinations(
     offset: int,
     experiment_model_id: UUID | None = None,
     status: str | None = None,
+    dataset_item_id: UUID | None = None,
+    error_category: AdapterErrorCode | None = None,
 ) -> dict:
     """Page over the immutable item/model grid, including absent responses."""
     get_run(session, context, experiment_id, run_id)
@@ -413,6 +430,22 @@ def list_combinations(
         query = query.where(
             ExperimentRunModel.experiment_model_id == experiment_model_id
         )
+    if dataset_item_id is not None:
+        query = query.where(ExperimentRunItem.dataset_item_id == dataset_item_id)
+    if error_category is not None:
+        query = query.where(ModelResponse.status == "failed")
+        if error_category == AdapterErrorCode.UNKNOWN_ERROR:
+            query = query.where(
+                (ModelResponse.error_code == error_category.value)
+                | (
+                    ~ModelResponse.error_code.in_(
+                        [code.value for code in AdapterErrorCode]
+                    )
+                )
+                | (ModelResponse.error_code.is_(None))
+            )
+        else:
+            query = query.where(ModelResponse.error_code == error_category.value)
     if status is not None:
         if status == "pending":
             query = query.where(
@@ -438,6 +471,7 @@ def list_combinations(
     return {
         "items": [
             {
+                "response_id": response.id if response else None,
                 "dataset_item_id": item.dataset_item_id,
                 "experiment_run_item_id": item.id,
                 "ordinal": item.ordinal,
@@ -455,22 +489,8 @@ def list_combinations(
                 "output_tokens": response.output_tokens if response else None,
                 "total_tokens": response.total_tokens if response else None,
                 "attempt_count": response.attempt_count if response else 0,
-                "error_code": (
-                    response.error_code
-                    if response
-                    and response.error_code in AdapterErrorCode._value2member_map_
-                    else "unknown_error"
-                    if response and response.status == "failed"
-                    else None
-                ),
-                "error_message": (
-                    SAFE_MESSAGES[AdapterErrorCode(response.error_code)]
-                    if response
-                    and response.error_code in AdapterErrorCode._value2member_map_
-                    else "Execution failed."
-                    if response and response.status == "failed"
-                    else None
-                ),
+                "error_code": _safe_error(response)[0] if response else None,
+                "error_message": _safe_error(response)[1] if response else None,
             }
             for item, model, response in rows
         ],

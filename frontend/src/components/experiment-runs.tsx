@@ -9,15 +9,13 @@ import {
   type Experiment,
   type ExperimentRun,
   type RunPage,
-  type RunCombination,
   type RunSummary,
+  type RunResult,
 } from '@/lib/experiment-api';
 
 const button =
   'rounded border border-[var(--border)] px-3 py-2 disabled:opacity-50';
 const PAGE = 25;
-const terminal = (status: ExperimentRun['status']) =>
-  status === 'completed' || status === 'failed' || status === 'cancelled';
 const date = (value?: string | null) =>
   value ? new Date(value).toLocaleString() : '—';
 const duration = (run: ExperimentRun) =>
@@ -45,6 +43,12 @@ export function ExperimentRuns({
   const [tab, setTab] = useState<'Overview' | 'Results' | 'Errors'>('Overview');
   const [model, setModel] = useState('');
   const [status, setStatus] = useState('');
+  const [datasetItem, setDatasetItem] = useState('');
+  const [errorCategory, setErrorCategory] = useState('');
+  const [selectedResponse, setSelectedResponse] = useState('');
+  const [detail, setDetail] = useState<RunResult | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const [refreshKey, setRefreshKey] = useState(0);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<CombinationPage | null>(null);
   const [summary, setSummary] = useState<RunSummary | null>(null);
@@ -54,9 +58,49 @@ export function ExperimentRuns({
   const listSequence = useRef(0);
   const detailSequence = useRef(0);
   const pageSequence = useRef(0);
-  const polling = useRef(false);
-  const pollDelay = useRef(3000);
-  const nextPollAt = useRef(0);
+
+  useEffect(() => {
+    const restore = () => {
+      const query = new URLSearchParams(window.location.search);
+      setTab(
+        query.get('tab') === 'Errors'
+          ? 'Errors'
+          : query.get('tab') === 'Results' || query.has('response')
+            ? 'Results'
+            : 'Overview',
+      );
+      setModel(query.get('model') ?? '');
+      setStatus(query.get('status') ?? '');
+      setDatasetItem(query.get('item') ?? '');
+      setErrorCategory(query.get('error') ?? '');
+      const page = Number(query.get('offset'));
+      setOffset(Number.isSafeInteger(page) && page >= 0 ? page : 0);
+      setSelectedResponse(query.get('response') ?? '');
+    };
+    restore();
+    window.addEventListener('popstate', restore);
+    return () => window.removeEventListener('popstate', restore);
+  }, [selectedId, tenantId]);
+
+  const navigate = (changes: Record<string, string | number>) => {
+    const query = new URLSearchParams(window.location.search);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === '' || value === 0) query.delete(key);
+      else query.set(key, String(value));
+    }
+    window.history.pushState(
+      null,
+      '',
+      `${window.location.pathname}${query.size ? `?${query}` : ''}`,
+    );
+    if ('tab' in changes) setTab(changes.tab as typeof tab);
+    if ('model' in changes) setModel(String(changes.model));
+    if ('status' in changes) setStatus(String(changes.status));
+    if ('item' in changes) setDatasetItem(String(changes.item));
+    if ('error' in changes) setErrorCategory(String(changes.error));
+    if ('offset' in changes) setOffset(Number(changes.offset));
+    if ('response' in changes) setSelectedResponse(String(changes.response));
+  };
 
   const loadRuns = useCallback(async () => {
     const sequence = ++listSequence.current;
@@ -108,6 +152,9 @@ export function ExperimentRuns({
       offset: String(offset),
     });
     if (model) filters.set('experiment_model_id', model);
+    if (datasetItem && /^[0-9a-f-]{36}$/i.test(datasetItem))
+      filters.set('dataset_item_id', datasetItem);
+    if (errorCategory) filters.set('error_category', errorCategory);
     if (tab === 'Errors') filters.set('status', 'failed');
     else if (status) filters.set('status', status);
     try {
@@ -119,11 +166,66 @@ export function ExperimentRuns({
       if (sequence === pageSequence.current) {
         setPage(value);
         setPageError('');
+        if (offset > 0 && offset >= value.total) {
+          const corrected = Math.max(
+            0,
+            Math.floor((value.total - 1) / PAGE) * PAGE,
+          );
+          const query = new URLSearchParams(window.location.search);
+          if (corrected) query.set('offset', String(corrected));
+          else query.delete('offset');
+          window.history.replaceState(
+            null,
+            '',
+            `${window.location.pathname}${query.size ? `?${query}` : ''}`,
+          );
+          setOffset(corrected);
+        }
       }
     } catch (cause) {
       if (sequence === pageSequence.current) setPageError(errorMessage(cause));
     }
-  }, [tenantId, path, selectedId, tab, model, status, offset]);
+  }, [
+    tenantId,
+    path,
+    selectedId,
+    tab,
+    model,
+    status,
+    datasetItem,
+    errorCategory,
+    offset,
+  ]);
+
+  useEffect(() => {
+    if (
+      !selectedId ||
+      !selectedResponse ||
+      !/^[0-9a-f-]{36}$/i.test(selectedResponse)
+    ) {
+      queueMicrotask(() => setDetail(null));
+      return;
+    }
+    let active = true;
+    queueMicrotask(() => {
+      setDetail(null);
+      setDetailError('');
+    });
+    void experimentRequest<RunResult>(
+      tenantId,
+      'experiments',
+      `${path}/${encodeURIComponent(selectedId)}/results/${encodeURIComponent(selectedResponse)}`,
+    )
+      .then((value) => {
+        if (active) setDetail(value);
+      })
+      .catch((cause) => {
+        if (active) setDetailError(errorMessage(cause));
+      });
+    return () => {
+      active = false;
+    };
+  }, [tenantId, path, selectedId, selectedResponse, refreshKey]);
 
   useEffect(() => {
     const sequence = listSequence;
@@ -170,48 +272,15 @@ export function ExperimentRuns({
       active = false;
       setSummary(null);
     };
-  }, [tenantId, path, selectedId]);
-
-  const runStatus = run?.status;
-  useEffect(() => {
-    if (!selectedId || !runStatus || terminal(runStatus)) return;
-    pollDelay.current = 3000;
-    nextPollAt.current = 0;
-    const poll = () => {
-      if (document.hidden || polling.current || Date.now() < nextPollAt.current)
-        return;
-      polling.current = true;
-      void Promise.all([loadRun(), loadPage(), loadRuns()])
-        .then(([ok]) => {
-          pollDelay.current = ok
-            ? 3000
-            : Math.min(pollDelay.current * 2, 30000);
-          nextPollAt.current = Date.now() + pollDelay.current;
-        })
-        .finally(() => {
-          polling.current = false;
-        });
-    };
-    const timer = window.setInterval(() => {
-      poll();
-    }, 3000);
-    const visible = () => {
-      poll();
-    };
-    document.addEventListener('visibilitychange', visible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', visible);
-    };
-  }, [selectedId, runStatus, loadRun, loadPage, loadRuns]);
+  }, [tenantId, path, selectedId, refreshKey]);
 
   const refresh = () => {
+    setRefreshKey((value) => value + 1);
     if (selectedId) void Promise.all([loadRun(), loadPage(), loadRuns()]);
     else void loadRuns();
   };
   const changeTab = (value: typeof tab) => {
-    setTab(value);
-    setOffset(0);
+    navigate({ tab: value, offset: 0 });
     setPage(null);
   };
   const progress =
@@ -224,49 +293,6 @@ export function ExperimentRuns({
         )
       : null;
   const rows = page?.items ?? [];
-  const renderRow = (item: RunCombination) => (
-    <li
-      key={`${item.experiment_run_item_id}:${item.experiment_run_model_id}`}
-      className="panel space-y-1 p-4"
-    >
-      <p className="font-semibold">
-        Item {item.ordinal + 1} · {item.dataset_item_id}
-      </p>
-      <p className="whitespace-pre-wrap">Prompt: {item.prompt}</p>
-      {item.context && (
-        <p className="whitespace-pre-wrap">Context: {item.context}</p>
-      )}
-      {item.reference_response && (
-        <p className="whitespace-pre-wrap">
-          Reference: {item.reference_response}
-        </p>
-      )}
-      <p>
-        {item.provider_name} · {item.model_name} · {item.status}
-      </p>
-      {item.response_text !== null && (
-        <p className="whitespace-pre-wrap">Response: {item.response_text}</p>
-      )}
-      {item.response_text === null && item.status !== 'failed' && (
-        <p>Response pending</p>
-      )}
-      {(item.input_tokens !== null ||
-        item.output_tokens !== null ||
-        item.total_tokens !== null) && (
-        <p>
-          Tokens: input {item.input_tokens ?? '—'}, output{' '}
-          {item.output_tokens ?? '—'}, total {item.total_tokens ?? '—'}
-        </p>
-      )}
-      {item.status === 'failed' && (
-        <p role="alert">
-          {item.error_code ?? 'execution_error'}:{' '}
-          {item.error_message ?? 'Execution failed.'} · Attempts:{' '}
-          {item.attempt_count}
-        </p>
-      )}
-    </li>
-  );
 
   return (
     <section className="space-y-4" aria-label="Experiment runs">
@@ -392,8 +418,11 @@ export function ExperimentRuns({
                   <select
                     value={model}
                     onChange={(event) => {
-                      setModel(event.target.value);
-                      setOffset(0);
+                      navigate({
+                        model: event.target.value,
+                        offset: 0,
+                        response: '',
+                      });
                     }}
                   >
                     <option value="">All models</option>
@@ -413,8 +442,11 @@ export function ExperimentRuns({
                     <select
                       value={status}
                       onChange={(event) => {
-                        setStatus(event.target.value);
-                        setOffset(0);
+                        navigate({
+                          status: event.target.value,
+                          offset: 0,
+                          response: '',
+                        });
                       }}
                     >
                       <option value="">All statuses</option>
@@ -428,7 +460,58 @@ export function ExperimentRuns({
                     </select>
                   </label>
                 )}
+                <label>
+                  Dataset item ID{' '}
+                  <input
+                    className="rounded border border-[var(--border)]"
+                    value={datasetItem}
+                    placeholder="UUID"
+                    onChange={(event) =>
+                      navigate({
+                        item: event.target.value,
+                        offset: 0,
+                        response: '',
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Error category{' '}
+                  <select
+                    value={errorCategory}
+                    onChange={(event) =>
+                      navigate({
+                        error: event.target.value,
+                        offset: 0,
+                        response: '',
+                      })
+                    }
+                  >
+                    <option value="">All errors</option>
+                    {[
+                      'invalid_request',
+                      'authentication_error',
+                      'permission_denied',
+                      'model_not_found',
+                      'unsupported_parameter',
+                      'rate_limit',
+                      'quota_exceeded',
+                      'timeout',
+                      'connection_error',
+                      'provider_unavailable',
+                      'invalid_response',
+                      'unknown_error',
+                    ].map((value) => (
+                      <option key={value} value={value}>
+                        {value.replaceAll('_', ' ')}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
+              {datasetItem && !/^[0-9a-f-]{36}$/i.test(datasetItem) && (
+                <p role="alert">Enter a valid dataset item ID.</p>
+              )}
               {pageError && <p role="alert">{pageError}</p>}
               {!page && !pageError && (
                 <p role="status">Loading combinations…</p>
@@ -439,24 +522,153 @@ export function ExperimentRuns({
                   {rows.length === 0 && (
                     <p>No {tab.toLowerCase()} on this page.</p>
                   )}
-                  <ul className="space-y-3">{rows.map(renderRow)}</ul>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left">
+                      <thead>
+                        <tr>
+                          <th scope="col">Item</th>
+                          <th scope="col">Model</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Input</th>
+                          <th scope="col">Output</th>
+                          <th scope="col">Total</th>
+                          <th scope="col">Error</th>
+                          <th scope="col">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((item) => (
+                          <tr
+                            key={`${item.experiment_run_item_id}:${item.experiment_run_model_id}`}
+                            className="border-t border-[var(--border)]"
+                          >
+                            <td>
+                              Item {item.ordinal + 1}
+                              <br />
+                              <span className="text-xs">
+                                {item.dataset_item_id}
+                              </span>
+                            </td>
+                            <td>
+                              {item.provider_name} {item.model_name}
+                            </td>
+                            <td>
+                              {item.status === 'pending'
+                                ? 'Awaiting result'
+                                : item.status}
+                            </td>
+                            <td>{item.input_tokens ?? '—'}</td>
+                            <td>{item.output_tokens ?? '—'}</td>
+                            <td>{item.total_tokens ?? '—'}</td>
+                            <td>{item.error_code ?? '—'}</td>
+                            <td>
+                              {item.response_id &&
+                              ['completed', 'failed'].includes(item.status) ? (
+                                <button
+                                  className={button}
+                                  onClick={() =>
+                                    navigate({ response: item.response_id! })
+                                  }
+                                >
+                                  Inspect
+                                </button>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                   <div className="flex gap-2">
                     <button
                       className={button}
                       disabled={offset === 0}
-                      onClick={() => setOffset(Math.max(0, offset - PAGE))}
+                      onClick={() =>
+                        navigate({ offset: Math.max(0, offset - PAGE) })
+                      }
                     >
                       Previous
                     </button>
                     <button
                       className={button}
                       disabled={offset + PAGE >= page.total}
-                      onClick={() => setOffset(offset + PAGE)}
+                      onClick={() => navigate({ offset: offset + PAGE })}
                     >
                       Next
                     </button>
                   </div>
                 </>
+              )}
+              {selectedResponse && (
+                <aside
+                  aria-label="Response inspector"
+                  className="panel space-y-3 p-4"
+                >
+                  <div className="flex justify-between">
+                    <h5 className="font-semibold">Response details</h5>
+                    <button
+                      className={button}
+                      onClick={() => navigate({ response: '' })}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {detailError && <p role="alert">{detailError}</p>}
+                  {!detail && !detailError && (
+                    <p role="status">Loading response…</p>
+                  )}
+                  {detail && (
+                    <>
+                      <p>
+                        Item {detail.ordinal + 1} · {detail.provider_name}{' '}
+                        {detail.model_name} · {detail.status}
+                      </p>
+                      <div>
+                        <h6 className="font-semibold">Prompt</h6>
+                        <pre className="whitespace-pre-wrap break-words">
+                          {detail.prompt}
+                        </pre>
+                      </div>
+                      {detail.context !== null && (
+                        <div>
+                          <h6 className="font-semibold">Context</h6>
+                          <pre className="whitespace-pre-wrap break-words">
+                            {detail.context}
+                          </pre>
+                        </div>
+                      )}
+                      {detail.reference_response !== null && (
+                        <div>
+                          <h6 className="font-semibold">Reference</h6>
+                          <pre className="whitespace-pre-wrap break-words">
+                            {detail.reference_response}
+                          </pre>
+                        </div>
+                      )}
+                      {detail.response_text !== null && (
+                        <div>
+                          <h6 className="font-semibold">Output</h6>
+                          <pre className="whitespace-pre-wrap break-words">
+                            {detail.response_text}
+                          </pre>
+                        </div>
+                      )}
+                      <p>
+                        Tokens: input {detail.input_tokens ?? '—'}, output{' '}
+                        {detail.output_tokens ?? '—'}, total{' '}
+                        {detail.total_tokens ?? '—'} · Attempts:{' '}
+                        {detail.attempt_count}
+                      </p>
+                      {detail.status === 'failed' && (
+                        <p role="alert">
+                          {detail.error_code}: {detail.error_message}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </aside>
               )}
             </div>
           )}
