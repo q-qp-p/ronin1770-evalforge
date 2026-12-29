@@ -4,6 +4,7 @@ import { tenantContext } from '@/lib/tenant';
 import { hasPermission } from '@/lib/permissions';
 import { landingFor } from '@/lib/navigation';
 import { OverviewApp } from '@/components/overview-app';
+import { UsersDirectory } from '@/components/users-directory';
 
 export default async function SectionPage({
   params,
@@ -25,7 +26,7 @@ export default async function SectionPage({
     return <OverviewApp key={tenantId} tenantId={tenantId} role={role} />;
   }
   if (section === 'users' && hasPermission(role, 'directory:read'))
-    return <p>User management is being prepared.</p>;
+    return <UsersDirectory key={tenantId} tenantId={tenantId} />;
   if (section === 'settings' && hasPermission(role, 'tenant:update'))
     return <p>Workspace settings are being prepared.</p>;
   if (section === 'profile' && role === 'evaluator')
