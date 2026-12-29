@@ -566,6 +566,17 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         queue = client.get(f"{base}/evaluation-queue/tasks", headers=reviewer)
         assert queue.status_code == 200, queue.text
         task_id = queue.json()["items"][0]["task_id"]
+        summary = client.get(f"{base}/evaluation-queue/summary", headers=reviewer)
+        assert summary.status_code == 200
+        assert summary.json()["assigned"] == 2
+        assert summary.json()["remaining"] == 2
+        assert summary.json()["submitted"] == 0
+        assert summary.json()["next_task"]["task_id"] in {
+            item["task_id"] for item in queue.json()["items"]
+        }
+        assert summary.json()["next_task"]["action"] == "start"
+        assert queue.json()["items"][0]["batch_label"].startswith("Evaluation batch ")
+        assert "Hidden model" not in str(summary.json())
         labels = [item["neutral_label"] for item in queue.json()["items"]]
         assert labels == ["Response A", "Response B"]
         detail = client.get(
@@ -730,6 +741,9 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         )
         assert draft_queue.status_code == 200, draft_queue.text
         assert draft_queue.json()["items"][0]["submission_id"] is None
+        draft_summary = client.get(f"{base}/evaluation-queue/summary", headers=reviewer)
+        assert draft_summary.json()["in_progress"] == 1
+        assert draft_summary.json()["next_task"] == {"task_id": task_id, "action": "resume"}
         stale_draft = asyncio.run(
             client._request(
                 "PUT",
@@ -800,6 +814,11 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             submitted_queue.json()["items"][0]["submission_id"]
             == submitted.json()["submission_id"]
         )
+        submitted_summary = client.get(f"{base}/evaluation-queue/summary", headers=reviewer)
+        assert submitted_summary.json()["assigned"] == 1
+        assert submitted_summary.json()["submitted"] == 1
+        assert submitted_summary.json()["remaining"] == 0
+        assert submitted_summary.json()["next_task"] is None
         progress = client.get(f"{base}/evaluation-progress", headers=owner)
         assert progress.status_code == 200, progress.text
         assert progress.json()["total_tasks"] == 2

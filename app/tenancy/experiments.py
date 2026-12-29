@@ -86,7 +86,7 @@ def list_experiments(
         query = query.where(Experiment.status == status)
     return list(
         session.scalars(
-            query.order_by(Experiment.created_at, Experiment.id)
+            query.order_by(Experiment.created_at.desc(), Experiment.id.desc())
             .limit(limit)
             .offset(offset)
         )

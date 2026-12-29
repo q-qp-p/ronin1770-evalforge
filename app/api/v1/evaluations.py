@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import JSON, exists, func, select, text
+from sqlalchemy import JSON, case, exists, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1430,6 +1430,7 @@ def blind_summary(
     return {
         "task_id": task.id,
         "assignment_id": task.assignment_id,
+        "batch_label": f"Evaluation batch {str(task.assignment_id)[:8]}",
         "neutral_label": task.neutral_label,
         "status": status or task.state,
         "rubric": {"id": version.id, "name": version.name, "version": version.version},
@@ -1563,10 +1564,42 @@ async def queue_summary(
             )
             or 0
         )
+        next_task = session.execute(
+            select(EvaluationTask.id, EvaluationDraft.id)
+            .join(
+                EvaluationAssignment,
+                (EvaluationAssignment.id == EvaluationTask.assignment_id)
+                & (EvaluationAssignment.tenant_id == tenant_id),
+            )
+            .outerjoin(
+                EvaluationDraft,
+                (EvaluationDraft.task_id == EvaluationTask.id)
+                & (EvaluationDraft.tenant_id == tenant_id),
+            )
+            .where(
+                EvaluationTask.tenant_id == tenant_id,
+                EvaluationTask.reviewer_id == user.id,
+                EvaluationTask.state == "pending",
+                ~submitted,
+            )
+            .order_by(
+                case((EvaluationDraft.id.is_not(None), 0), else_=1),
+                func.coalesce(EvaluationDraft.updated_at, EvaluationAssignment.created_at),
+                EvaluationAssignment.created_at,
+                EvaluationTask.id,
+            )
+            .limit(1)
+        ).first()
         return {
             "pending": total - completed - in_progress,
             "submitted": completed,
             "in_progress": in_progress,
+            "assigned": total,
+            "remaining": total - completed,
+            "next_task": (
+                {"task_id": next_task[0], "action": "resume" if next_task[1] else "start"}
+                if next_task else None
+            ),
         }
 
     return await asyncio.to_thread(read)

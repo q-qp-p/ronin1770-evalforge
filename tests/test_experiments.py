@@ -143,7 +143,14 @@ def test_crud_lifecycle_and_tenant_isolation(client, experiment_db_fixture):  # 
         session.commit()
         historical_id = historical.id
     assert client.get(f"{base}/{historical_id}", headers=owner).json()["models"] == []
-    assert client.get(base, headers=viewer).json()[0]["id"] == experiment["id"]
+    listed = client.get(base, headers=viewer).json()
+    assert [item["id"] for item in listed] == [
+        str(historical_id), experiment["id"]
+    ]
+    first_page = client.get(f"{base}?limit=1&offset=0", headers=viewer).json()
+    second_page = client.get(f"{base}?limit=1&offset=1", headers=viewer).json()
+    assert first_page[0]["id"] == str(historical_id)
+    assert second_page[0]["id"] == experiment["id"]
     assert client.get(path, headers=outsider).status_code == 404
     assert (
         client.get(

@@ -25,6 +25,7 @@ export type QueueItem = {
   task_id: string;
   submission_id: string | null;
   assignment_id: string;
+  batch_label: string;
   neutral_label: string;
   status: string;
   rubric: { id: string; name: string; version: number };
