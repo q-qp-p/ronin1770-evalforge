@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.audit import record_event
@@ -23,6 +23,19 @@ def list_memberships(
         .offset(offset)
     )
     return list(session.scalars(query))
+
+
+def directory_memberships(session: Session, context: TenantContext, search: str | None, role: MembershipRole | None, status: str | None, limit: int, offset: int) -> tuple[list[Membership], int]:
+    query = tenant_scoped(select(Membership).join(User, User.id == Membership.user_id).join(Role, Role.id == Membership.role_id), Membership, context)
+    if search:
+        query = query.where(User.email.icontains(search, autoescape=True) | User.display_name.icontains(search, autoescape=True))
+    if role:
+        query = query.where(Role.name == role.value)
+    if status:
+        query = query.where(Membership.status == status)
+    total = session.scalar(query.with_only_columns(func.count(Membership.id)).order_by(None)) or 0
+    rows = list(session.scalars(query.options(joinedload(Membership.role), joinedload(Membership.user)).order_by(Membership.created_at, Membership.id).limit(limit).offset(offset)))
+    return rows, total
 
 
 def check_owner_permissions(caller_role: str, *roles: str | None) -> None:
@@ -92,6 +105,7 @@ def update_membership(
     *,
     role: MembershipRole | None,
     status: str | None,
+    expected_revision: int,
     actor_id: UUID,
 ) -> Membership:
     tenant_id = access.tenant_id
@@ -104,6 +118,8 @@ def update_membership(
         raise ApplicationError(
             "Membership not found.", code="membership_not_found", status_code=404
         )
+    if membership.revision != expected_revision:
+        raise ApplicationError("Membership changed. Reload before retrying.", code="membership_revision_conflict", status_code=409)
     current_role = membership.role.name
     check_owner_permissions(access.role, current_role, role)
     new_role = role.value if role is not None else current_role
@@ -149,6 +165,8 @@ def update_membership(
         ).one()
     old_status = membership.status
     membership.status = new_status
+    if new_role != current_role or new_status != old_status:
+        membership.revision += 1
     record_event(
         session,
         action="membership.update",
