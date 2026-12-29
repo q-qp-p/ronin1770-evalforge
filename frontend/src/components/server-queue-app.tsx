@@ -71,7 +71,7 @@ export function ServerQueueApp({ tenantId }: { tenantId: string }) {
   return (
     <section className="space-y-5" aria-busy={loading}>
       <h1 className="text-2xl font-bold">My evaluation queue</h1>
-      <p className="text-sm">Structured model and provider details are hidden. Prompt and response text may identify a model.</p>
+      <p className="text-sm">Blind Review: Model and provider identities are hidden during evaluation to reduce potential bias. Evaluate the response using the published rubric and the evidence presented. Your scores and comments will be recorded with your submission.</p>
       {summary && (
         <div className="space-y-3">
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">

@@ -25,6 +25,7 @@ it('uses full-scope server counts and next task, with accessible actions', async
     ? { assigned: 40, submitted: 10, in_progress: 2, remaining: 30, next_task: { task_id: 'draft', action: 'resume' } }
     : { items, next_cursor: null }) as never);
   render(<ServerQueueApp tenantId="tenant" />);
+  expect(screen.getByText('Blind Review: Model and provider identities are hidden during evaluation to reduce potential bias. Evaluate the response using the published rubric and the evidence presented. Your scores and comments will be recorded with your submission.')).toBeInTheDocument();
   expect(screen.getByRole('status')).toHaveTextContent('Loading evaluation queue');
   await waitFor(() => expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '10 of 40 submitted'));
   expect(screen.getByText('30')).toBeInTheDocument();

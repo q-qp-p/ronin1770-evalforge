@@ -56,3 +56,22 @@ it('accepts an experiment run detail route', async () => {
   });
   expect(page.props.parts).toEqual([id, 'runs', run]);
 });
+
+it('blocks direct comparison workspace routes for evaluators and other tenants', async () => {
+  const id = '11111111-1111-1111-1111-111111111111';
+  const run = '22222222-2222-2222-2222-222222222222';
+  for (const role of ['evaluator', 'viewer', 'owner', 'admin'] as const) {
+    session.mockResolvedValue({
+      status: 'authenticated', userId: 'user', memberships: { items: [
+        { tenant_id: 'tenant', tenant_name: 'Tenant', role, status: 'active' },
+      ] },
+    });
+    const route = { params: Promise.resolve({ tenantId: 'tenant', parts: [id, 'runs', run] }) };
+    if (role === 'evaluator')
+      await expect(ExperimentsPage(route)).rejects.toThrow('FORBIDDEN');
+    else expect((await ExperimentsPage(route)).props.parts).toEqual([id, 'runs', run]);
+    await expect(ExperimentsPage({
+      params: Promise.resolve({ tenantId: 'foreign-tenant', parts: [id, 'runs', run] }),
+    })).rejects.toThrow('FORBIDDEN');
+  }
+});

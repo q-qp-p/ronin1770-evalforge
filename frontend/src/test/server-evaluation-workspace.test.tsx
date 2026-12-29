@@ -81,6 +81,7 @@ it('shows authorized task position, navigation and escaped response text', async
   pages.mockResolvedValue(tasks as never);
   render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
   await screen.findByText('Task 2 of 3', { exact: false });
+  expect(screen.getByText('Blind Review: Model and provider identities are hidden during evaluation to reduce potential bias. Evaluate the response using the published rubric and the evidence presented. Your scores and comments will be recorded with your submission.')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'Previous task' })).toHaveAttribute(
     'href',
     '/t/tenant/evaluation/task-1',

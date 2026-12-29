@@ -585,6 +585,18 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
         assert detail.status_code == 200, detail.text
         assert detail.json()["position"] == 1 and detail.json()["total"] == 2
         assert "response_id" not in detail.text and "Hidden model" not in detail.text
+        def assert_blind_payload(response):
+            assert response.status_code == 200, response.text
+            payload = str(response.json()).lower()
+            for secret in (
+                "hidden provider", "hidden model", "response_id",
+                "provider_name", "model_name", "provider_configuration_id",
+                "run_model_id", "experiment_model_id",
+            ):
+                assert secret not in payload
+
+        for response in (queue, summary, detail):
+            assert_blind_payload(response)
         second_task = queue.json()["items"][1]
         assert all(item["submission_id"] is None for item in queue.json()["items"])
         moved = client.post(
@@ -607,6 +619,17 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             ).status_code
             == 404
         )
+        foreign_draft = asyncio.run(client._request(
+            "PUT", f"{base}/evaluation-queue/tasks/{second_task['task_id']}/draft",
+            headers=reviewer, json={"criteria": [], "expected_draft_revision": 0},
+        ))
+        assert foreign_draft.status_code == 404
+        foreign_submit = client.post(
+            f"{base}/evaluation-queue/tasks/{second_task['task_id']}/submissions",
+            headers={**reviewer, "Idempotency-Key": "foreign-task"},
+            json={"criteria": [], "expected_draft_revision": 0, "expected_task_revision": 1},
+        )
+        assert foreign_submit.status_code == 404
         assert (
             client.get(
                 f"{base}/evaluation-queue/tasks/{second_task['task_id']}",
@@ -653,6 +676,9 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             f"{base}/experiments/{experiment}/runs/{run}/items/{run_item}/comparison"
         )
         assert client.get(comparison_path, headers=reviewer).status_code == 403
+        for suffix in ("", "?limit=1", "?limit=1&offset=1"):
+            assert client.get(comparison_path + suffix, headers=reviewer).status_code == 403
+        assert client.get(comparison_path.replace(str(tenant), str(uuid4())), headers=reviewer).status_code == 404
         comparison = client.get(comparison_path, headers=viewer)
         assert comparison.status_code == 200, comparison.text
         assert comparison.json()["page_score_comparison_state"] == "insufficient_scores"
@@ -732,6 +758,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             )
         )
         assert draft.status_code == 200, draft.text
+        assert_blind_payload(client.get(f"{base}/evaluation-queue/tasks/{task_id}", headers=reviewer))
         draft_comparison = client.get(comparison_path, headers=viewer).json()
         assert all(
             column["evaluations"] == [] for column in draft_comparison["columns"]
@@ -894,6 +921,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             headers=reviewer,
         )
         assert history.status_code == 200, history.text
+        assert_blind_payload(history)
         assert "response_id" not in history.text and "Hidden model" not in history.text
         # Simulate legacy metadata drift through the administrator connection.
         # The normal reassignment endpoint above must continue to reject it.
@@ -906,6 +934,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             session.commit()
         historical_list = client.get(f"{base}/evaluation-history", headers=reviewer)
         assert historical_list.status_code == 200, historical_list.text
+        assert_blind_payload(historical_list)
         assert submitted.json()["submission_id"] in {
             item["submission_id"] for item in historical_list.json()["items"]
         }
@@ -914,6 +943,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             headers=reviewer,
         )
         assert historical_detail.status_code == 200, historical_detail.text
+        assert_blind_payload(historical_detail)
         assert (
             historical_detail.json()["rubric"]["version"]
             == history.json()["rubric"]["version"]

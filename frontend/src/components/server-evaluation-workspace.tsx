@@ -558,8 +558,7 @@ export function ServerEvaluationWorkspace({
         {navigationError && <p role="status">{navigationError}</p>}
       </header>
       <p className="text-sm">
-        Structured model and provider details are hidden. Prompt and response
-        text may identify a model.
+        Blind Review: Model and provider identities are hidden during evaluation to reduce potential bias. Evaluate the response using the published rubric and the evidence presented. Your scores and comments will be recorded with your submission.
       </p>
       <div
         role="tablist"
