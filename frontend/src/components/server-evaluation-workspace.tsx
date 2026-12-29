@@ -50,6 +50,7 @@ type Detail = {
     }[];
     feedback?: string;
     revision: number;
+    updated_at?: string;
   };
 };
 
@@ -73,12 +74,18 @@ export function ServerEvaluationWorkspace({
   const [uncertain, setUncertain] = useState(false);
   const [retryVerified, setRetryVerified] = useState(false);
   const [announcement, setAnnouncement] = useState('');
-  const confirmButton = useRef<HTMLButtonElement>(null);
+  const [saveStatus, setSaveStatus] = useState('');
+  const [conflictCopy, setConflictCopy] = useState('');
+  const conflictCopyRef = useRef<HTMLTextAreaElement>(null);
+  const conflictTrigger = useRef<HTMLElement | null>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
+  const confirmTrigger = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const submitting = useRef(false);
   const attempt = useRef<{ key: string; body: string } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [activeTab, setActiveTab] = useState<'response' | 'rubric'>('response');
+  const [mobilePanels, setMobilePanels] = useState(false);
   const responseTab = useRef<HTMLButtonElement>(null);
   const rubricTab = useRef<HTMLButtonElement>(null);
   const [neighbors, setNeighbors] = useState<{
@@ -88,11 +95,22 @@ export function ServerEvaluationWorkspace({
   const [navigationError, setNavigationError] = useState('');
   const baseline = useRef('');
   const currentForm = JSON.stringify({ scores, rationales, feedback });
+  const currentFormRef = useRef(currentForm);
+  currentFormRef.current = currentForm;
   const dirty =
     !!detail &&
     detail.status !== 'submitted' &&
     currentForm !== baseline.current;
   const navigationAtRisk = dirty || busy;
+
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const media = window.matchMedia('(max-width: 767px)');
+    const update = () => setMobilePanels(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -229,6 +247,7 @@ export function ServerEvaluationWorkspace({
       setReviewing(false);
       setConflict(false);
       setError('');
+      setSaveStatus(data.draft ? `Draft saved, revision ${data.draft.revision}.` : 'No draft saved.');
     } catch (cause) {
       setError(errorMessage(cause));
     }
@@ -309,26 +328,32 @@ export function ServerEvaluationWorkspace({
   async function saveDraft() {
     if (!detail) return;
     const savedForm = currentForm;
+    const payload = scorePayload();
+    const savedFeedback = feedback;
     setBusy(true);
+    setSaveStatus('Saving draft…');
     try {
-      const saved = await evaluationRequest<{ revision: number }>(
+      const saved = await evaluationRequest<{ revision: number; updated_at?: string }>(
         tenantId,
         `evaluation-queue/tasks/${encodeURIComponent(taskId)}/draft`,
         jsonRequest('PUT', {
-          criteria: scorePayload(),
-          feedback,
+          criteria: payload,
+          feedback: savedFeedback,
           expected_draft_revision: detail.draft?.revision ?? 0,
         }),
       );
       setDetail({
         ...detail,
         status: 'in_progress',
-        draft: { criteria: [], feedback, revision: saved.revision },
+        draft: { criteria: [], feedback: savedFeedback, revision: saved.revision },
       });
       baseline.current = savedForm;
+      setSaveStatus(`Draft saved, revision ${saved.revision}${saved.updated_at ? ` at ${new Date(saved.updated_at).toLocaleString()}` : ''}.${currentFormRef.current !== savedForm ? ' Newer edits remain unsaved.' : ''}`);
       setError('');
     } catch (cause) {
-      setConflict(cause instanceof ApiError && cause.kind === 'conflict');
+      if (cause instanceof ApiError && cause.kind === 'conflict') {
+        showConflict('Draft changed on the server. Your edits remain available.');
+      } else setSaveStatus('Draft save failed. Your edits remain available.');
       setError(errorMessage(cause));
     } finally {
       setBusy(false);
@@ -336,9 +361,29 @@ export function ServerEvaluationWorkspace({
   }
 
   useEffect(() => {
-    if (confirming) confirmButton.current?.focus();
+    if (confirming) cancelButton.current?.focus();
     else if (reviewing) reviewButton.current?.focus();
   }, [confirming, reviewing]);
+
+  useEffect(() => {
+    if (conflict) conflictCopyRef.current?.focus();
+  }, [conflict]);
+
+  function showConflict(message: string) {
+    conflictTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setConflictCopy(JSON.stringify({ scores, rationales, feedback }, null, 2));
+    setConflict(true);
+    setReviewing(false);
+    setSaveStatus(message);
+  }
+
+  function closeConflict() {
+    setConflict(false);
+    setTimeout(() => {
+      if (conflictTrigger.current?.isConnected) conflictTrigger.current.focus();
+      else document.querySelector<HTMLElement>('#evaluation-rubric-panel select, #evaluation-rubric-panel input, #evaluation-rubric-panel textarea')?.focus();
+    }, 0);
+  }
 
   const missingRequired = detail?.criteria.filter((criterion) =>
     (criterion.required && !scores[criterion.key]) ||
@@ -360,7 +405,7 @@ export function ServerEvaluationWorkspace({
       return true;
     }
     if (current.revision !== detail?.revision || (current.draft?.revision ?? 0) !== (detail.draft?.revision ?? 0)) {
-      setConflict(true);
+      showConflict('Task or draft changed on the server. Your edits remain available.');
       setError('Task or draft changed. Reload the server version before submitting.');
       setUncertain(false);
       setRetryVerified(false);
@@ -422,7 +467,8 @@ export function ServerEvaluationWorkspace({
         try { await reconcile(); }
         catch { setUncertain(true); setRetryVerified(false); setError('Could not verify submission. Check server state before retrying.'); }
       } else {
-        setConflict(cause instanceof ApiError && cause.kind === 'conflict');
+        if (cause instanceof ApiError && cause.kind === 'conflict')
+          showConflict('Submission blocked by a revision conflict. Your edits remain available.');
         setError(errorMessage(cause));
         attempt.current = null;
         setReviewing(false);
@@ -495,10 +541,10 @@ export function ServerEvaluationWorkspace({
       </div>}
       {!uncertain && <div className="flex flex-wrap gap-2">
         <button ref={reviewButton} className="rounded border p-2" disabled={busy} onClick={() => { setReviewing(false); setConfirming(false); setError(''); }}>Edit scores</button>
-        <button className="rounded border p-2" disabled={busy || missingRequired.length > 0} onClick={() => setConfirming(true)}>Confirm submission</button>
+        <button ref={confirmTrigger} className="rounded border p-2" disabled={busy || missingRequired.length > 0} onClick={() => setConfirming(true)}>Confirm submission</button>
       </div>}
       {confirming && <div role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-warning" onKeyDown={(event) => {
-        if (event.key === 'Escape') setConfirming(false);
+        if (event.key === 'Escape' && !busy) { event.preventDefault(); setConfirming(false); setTimeout(() => confirmTrigger.current?.focus(), 0); }
         if (event.key === 'Tab') {
           const controls = (event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
           if (controls.length < 2) return;
@@ -506,12 +552,12 @@ export function ServerEvaluationWorkspace({
           else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
         }
       }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-        <div className="w-full max-w-md space-y-4 rounded bg-[var(--panel)] p-5 text-[var(--foreground)]">
+        <div className="max-h-[calc(100dvh-2rem)] w-full max-w-md space-y-4 overflow-y-auto rounded bg-[var(--panel)] p-5 text-[var(--ink)]">
           <h2 id="confirm-title" className="text-xl font-bold">Submit this evaluation?</h2>
           <p id="confirm-warning">This submission is final and cannot be edited or withdrawn.</p>
           <div className="flex gap-2">
-            <button className="rounded border p-2" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-            <button ref={confirmButton} className="rounded border p-2" disabled={busy} onClick={() => void submit()}>Submit final evaluation</button>
+            <button ref={cancelButton} className="rounded border p-2" disabled={busy} onClick={() => { setConfirming(false); setTimeout(() => confirmTrigger.current?.focus(), 0); }}>Cancel</button>
+            <button className="rounded border p-2" disabled={busy} onClick={() => void submit()}>Submit final evaluation</button>
           </div>
         </div>
       </div>}
@@ -519,7 +565,7 @@ export function ServerEvaluationWorkspace({
   );
   return (
     <section className="min-w-0 space-y-4">
-      <header className="sticky top-0 z-20 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
+      <header className="rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
         <p className="text-sm">
           {detail.batch_label} · Task {detail.position} of {detail.total} ·{' '}
           {dirty
@@ -530,6 +576,7 @@ export function ServerEvaluationWorkspace({
                 ? 'Draft saved'
                 : 'No draft saved'}
         </p>
+        <p role="status" aria-live="polite" aria-atomic="true" className="text-sm">{saveStatus}</p>
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-xl font-bold">{detail.neutral_label}</h2>
           {neighbors.previous && (
@@ -573,7 +620,7 @@ export function ServerEvaluationWorkspace({
           aria-selected={activeTab === 'response'}
           aria-controls="evaluation-response-panel"
           tabIndex={activeTab === 'response' ? 0 : -1}
-          className="rounded border px-4 py-2"
+          className="rounded border px-4 py-2 aria-selected:border-purple-700 aria-selected:font-bold"
           onClick={() => setActiveTab('response')}
           onKeyDown={(event) => tabKeyDown(event, 'response')}
         >
@@ -587,7 +634,7 @@ export function ServerEvaluationWorkspace({
           aria-selected={activeTab === 'rubric'}
           aria-controls="evaluation-rubric-panel"
           tabIndex={activeTab === 'rubric' ? 0 : -1}
-          className="rounded border px-4 py-2"
+          className="rounded border px-4 py-2 aria-selected:border-purple-700 aria-selected:font-bold"
           onClick={() => setActiveTab('rubric')}
           onKeyDown={(event) => tabKeyDown(event, 'rubric')}
         >
@@ -597,10 +644,10 @@ export function ServerEvaluationWorkspace({
       <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
         <div
           id="evaluation-response-panel"
-          role="tabpanel"
-          aria-labelledby="evaluation-response-tab"
-          tabIndex={0}
-          className={`${activeTab === 'response' ? '' : 'hidden'} min-w-0 space-y-4 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
+          role={mobilePanels ? 'tabpanel' : 'region'}
+          aria-labelledby={mobilePanels ? 'evaluation-response-tab' : 'evaluation-response-heading'}
+          tabIndex={mobilePanels ? 0 : undefined}
+          className={`${activeTab === 'response' ? '' : 'hidden'} min-w-0 space-y-4 md:block`}
         >
           <article className="panel min-w-0 p-4">
             <h2 className="font-bold">Prompt</h2>
@@ -617,7 +664,7 @@ export function ServerEvaluationWorkspace({
             )}
           </article>
           <article className="panel min-w-0 p-4">
-            <h2 className="font-bold">Response</h2>
+            <h2 id="evaluation-response-heading" className="font-bold">Response</h2>
             <pre className="whitespace-pre-wrap break-words">
               {detail.response_text}
             </pre>
@@ -625,22 +672,22 @@ export function ServerEvaluationWorkspace({
         </div>
         <div
           id="evaluation-rubric-panel"
-          role="tabpanel"
-          aria-labelledby="evaluation-rubric-tab"
-          tabIndex={0}
-          className={`${activeTab === 'rubric' ? '' : 'hidden'} min-w-0 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
+          role={mobilePanels ? 'tabpanel' : 'region'}
+          aria-labelledby={mobilePanels ? 'evaluation-rubric-tab' : 'evaluation-rubric-heading'}
+          tabIndex={mobilePanels ? 0 : undefined}
+          className={`${activeTab === 'rubric' ? '' : 'hidden'} min-w-0 md:block`}
         >
           {detail.status === 'submitted' && <p role="status">Weighted total: {total == null ? '—' : `${total}%`}</p>}
-          {detail.status !== 'submitted' && missingRequired.length > 0 && <p role="status">Incomplete: {missingRequired.length} required score{missingRequired.length === 1 ? '' : 's'} missing.</p>}
+          {detail.status !== 'submitted' && missingRequired.length > 0 && <p role="status">Complete before review: {missingRequired.map((criterion) => criterion.label).join(', ')}.</p>}
           {detail.status === 'submitted' && total == null && <p>Weighted total unavailable for this rubric version.</p>}
           {detail.status === 'submitted' ? (
             <p role="status">Evaluation submitted.</p>
           ) : (
             <div className="panel min-w-0 space-y-4 p-4">
-              <h2 className="font-bold">Rubric</h2>
+              <h2 id="evaluation-rubric-heading" className="font-bold">Rubric</h2>
               {detail.criteria.map((criterion) => (
                 <div className="block" key={criterion.key}>
-                  <strong>{criterion.label}</strong>
+                  <strong id={`criterion-${criterion.key}`}>{criterion.label}</strong>
                   <span> · {criterion.weight}% · {criterion.required ? 'Required' : 'Optional'}</span>
                   {criterion.guidance && <p>{criterion.guidance}</p>}
                   {criterion.kind === 'numeric' && criterion.scale && <p>Scale: {criterion.scale.min} to {criterion.scale.max}</p>}
@@ -648,8 +695,8 @@ export function ServerEvaluationWorkspace({
                     <ul>{criterion.options.map((option) => <li key={option.id}>{option.label}: {option.description}</li>)}</ul>}
                   {criterion.kind === 'numeric' && criterion.scale && !criterion.allow_na && !criterion.allow_unable &&
                    (criterion.scale.max - criterion.scale.min) / criterion.scale.step <= 5 ? (
-                    <fieldset className="mt-2 flex flex-wrap gap-3" aria-label={criterion.label}>
-                      <legend className="sr-only">{criterion.label} score</legend>
+                    <fieldset className="mt-2 flex flex-wrap gap-3" aria-describedby={missingRequired.includes(criterion) ? `criterion-error-${criterion.key}` : undefined}>
+                      <legend>{criterion.label} score · {criterion.weight}% weight · {criterion.scale.min} to {criterion.scale.max}{criterion.required ? ' · Required' : ''}</legend>
                       {Array.from({ length: Math.floor((criterion.scale.max - criterion.scale.min) / criterion.scale.step) + 1 },
                         (_, i) => criterion.scale!.min + i * criterion.scale!.step).map((value) => (
                         <label className="flex items-center gap-1" key={value}>
@@ -663,6 +710,9 @@ export function ServerEvaluationWorkspace({
                     </fieldset>
                   ) : <select
                     aria-label={criterion.label}
+                    aria-describedby={`criterion-description-${criterion.key}${missingRequired.includes(criterion) ? ` criterion-error-${criterion.key}` : ''}`}
+                    aria-required={criterion.required}
+                    aria-invalid={missingRequired.includes(criterion)}
                     className="mt-1 block w-full rounded border p-2 focus-visible:outline-2 focus-visible:outline-offset-2"
                     value={scores[criterion.key] ?? ''}
                     onChange={(event) =>
@@ -709,6 +759,8 @@ export function ServerEvaluationWorkspace({
                       <option value="unable_to_verify">Unable to verify</option>
                     )}
                   </select>}
+                  <p id={`criterion-description-${criterion.key}`} className="sr-only">{criterion.weight}% weight. {criterion.required ? 'Required.' : 'Optional.'} {criterion.kind === 'numeric' && criterion.scale ? `Range ${criterion.scale.min} to ${criterion.scale.max}, step ${criterion.scale.step}.` : ''} {criterion.kind === 'labeled' ? criterion.options?.map((option) => `${option.label}${option.description ? `: ${option.description}` : ''}`).join('. ') : ''}</p>
+                  {missingRequired.includes(criterion) && <p id={`criterion-error-${criterion.key}`} className="text-sm">{!scores[criterion.key] ? 'Choose a score.' : 'Enter a rationale.'}</p>}
                   {criterion.require_rationale && (
                     <textarea
                       className="mt-2 block w-full rounded border p-2"
@@ -732,40 +784,33 @@ export function ServerEvaluationWorkspace({
                   onChange={(event) => setFeedback(event.target.value)}
                 />
               </label>
-              {error && (
-                <p role="alert">
-                  {error}
-                  {conflict ? (
-                    <>
-                      {' '}
-                      Your unsaved edits are still here. Reloading will replace
-                      them with the server version.{' '}
-                      <button
-                        className="underline"
-                        onClick={() => void reload()}
-                      >
-                        Reload server version
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      {' '}
-                      <button
-                        className="underline"
-                        onClick={() => void reload()}
-                      >
-                        Check server state
-                      </button>
-                    </>
-                  )}
-                </p>
-              )}
+              {error && !conflict && <p role="alert">{error} <button className="underline" onClick={() => void reload()}>Check server state</button></p>}
             </div>
           )}
         </div>
       </div>
+      {conflict && <div role="dialog" aria-modal="true" aria-labelledby="conflict-title" aria-describedby="conflict-description" onKeyDown={(event) => {
+        if (event.key === 'Escape') { event.preventDefault(); closeConflict(); }
+        if (event.key === 'Tab') {
+          const controls = (event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('textarea, button:not(:disabled)');
+          if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1].focus(); }
+          else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
+        }
+      }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="max-h-[calc(100dvh-2rem)] w-full max-w-xl space-y-3 overflow-y-auto rounded bg-[var(--panel)] p-4">
+          <h2 id="conflict-title" className="text-xl font-bold">Revision conflict</h2>
+          <p id="conflict-description">{error} Your edits remain in the form. Copy them below before loading the server version.</p>
+          <label className="block">Unsaved changes to copy
+            <textarea ref={conflictCopyRef} readOnly className="mt-1 h-40 w-full rounded border p-2" value={conflictCopy} onFocus={(event) => event.currentTarget.select()} />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button className="rounded border p-2" onClick={closeConflict}>Keep editing</button>
+            <button className="rounded border p-2" onClick={() => void reload()}>Reload server version</button>
+          </div>
+        </div>
+      </div>}
       {detail.status !== 'submitted' && (
-        <footer className="sticky bottom-0 z-20 flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
+        <footer className="flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
           <button
             className="rounded border p-2"
             disabled={busy}

@@ -176,7 +176,7 @@ it('reviews values and comments before explicit final confirmation, then opens t
   expect(screen.getByText('Quality version 1', { exact: false })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
   expect(screen.getByRole('dialog')).toHaveTextContent('cannot be edited or withdrawn');
-  expect(screen.getByRole('button', { name: 'Submit final evaluation' })).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
   await waitFor(() => expect(push).toHaveBeenCalledWith('/t/tenant/evaluations/history/receipt-1'));
   const call = request.mock.calls.find(([, path]) => path.endsWith('/submissions'));
@@ -251,5 +251,40 @@ it('blocks a stale revision and keeps the user on the scoring form', async () =>
   fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
   fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
   expect(await screen.findByRole('button', { name: 'Reload server version' })).toBeInTheDocument();
+  expect(screen.getByRole('dialog', { name: 'Revision conflict' })).toBeInTheDocument();
   expect(push).not.toHaveBeenCalled();
+});
+
+it('preserves newer edits during an in-flight save and announces the server revision', async () => {
+  let completeSave!: (value: unknown) => void;
+  request.mockImplementation(async (_tenant, path) => path.endsWith('/draft')
+    ? await new Promise((resolve) => { completeSave = resolve; }) as never
+    : detail as never);
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await screen.findByRole('combobox', { name: 'Quality' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Feedback' }), { target: { value: 'First edit' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Feedback' }), { target: { value: 'Later edit' } });
+  completeSave({ revision: 1, updated_at: '2026-01-01T00:00:00Z' });
+  await waitFor(() => expect(screen.getByText('Newer edits remain unsaved.', { exact: false })).toBeInTheDocument());
+  expect(screen.getByRole('textbox', { name: 'Feedback' })).toHaveValue('Later edit');
+  expect(screen.getByText('Unsaved changes', { exact: false })).toBeInTheDocument();
+});
+
+it('retains a selectable copy of edits after a draft revision conflict', async () => {
+  request.mockImplementation(async (_tenant, path) => {
+    if (path.endsWith('/draft')) throw new ApiError('conflict', 412, 'stale_revision');
+    return detail as never;
+  });
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await screen.findByRole('textbox', { name: 'Feedback' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Feedback' }), { target: { value: 'Local evidence' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save draft' }));
+  const copy = await screen.findByRole('textbox', { name: 'Unsaved changes to copy' });
+  expect(copy).toHaveValue(expect.stringContaining('Local evidence'));
+  expect(copy).toHaveFocus();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
+  expect(screen.getByRole('textbox', { name: 'Feedback' })).toHaveValue('Local evidence');
 });

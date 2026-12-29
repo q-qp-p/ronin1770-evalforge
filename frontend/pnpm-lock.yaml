@@ -216,6 +216,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@axe-core/playwright':
+        specifier: 4.14.1
+        version: 4.14.1(playwright-core@1.66.1)
       '@playwright/test':
         specifier: 1.66.1
         version: 1.66.1
@@ -257,6 +260,9 @@ importers:
         version: 5.1.2(@types/node@24.19.5)(jsdom@27.4.0(supports-color@10.2.2))(vite@8.4.4(@types/node@24.19.5)(jiti@2.7.0))
 
 packages:
+
+  '@axe-core/playwright@4.14.1':
+    resolution: {tarball: https://registry.npmjs.org/@axe-core/playwright/-/playwright-4.14.1.tgz}
 
   '@acemir/cssom@0.9.33':
     resolution: {integrity: sha512-52IMmrBsIsDZLp/KFM+KmaMLJ8GTj113K+iFGFCoOjstZSZbsAxMJE8KYtwao7bz1LsEG810ts1m5wvkVEqPlg==}
@@ -3161,6 +3167,11 @@ packages:
 snapshots:
 
   '@acemir/cssom@0.9.33': {}
+
+  '@axe-core/playwright@4.14.1(playwright-core@1.66.1)':
+    dependencies:
+      axe-core: 4.14.1
+      playwright-core: 1.66.1
 
   '@adobe/css-tools@4.5.0': {}
 
