@@ -1,4 +1,4 @@
-"""Single-use invitation delivered to an email address."""
+"""Single-use tenant invitation bound to an email address."""
 
 from datetime import datetime
 from uuid import UUID

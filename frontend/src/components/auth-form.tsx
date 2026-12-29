@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 type Mode = 'login' | 'register';
 type Field = 'name' | 'workspace_name' | 'email' | 'password' | 'confirm';
@@ -35,6 +35,11 @@ export function AuthForm({ mode, initialNotice = '' }: { mode: Mode; initialNoti
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [visible, setVisible] = useState(false);
   const [notice, setNotice] = useState(initialNotice);
+  const [invitationHash, setInvitationHash] = useState('');
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash.startsWith('#invite=')) setInvitationHash(hash);
+  }, []);
   const isRegistration = mode === 'register';
   const needsEmail = true;
   const needsPassword = true;
@@ -100,8 +105,8 @@ export function AuthForm({ mode, initialNotice = '' }: { mode: Mode; initialNoti
           authenticated: boolean;
         };
         if (data.authenticated)
-          router.replace(`/t/${data.tenant_id}/dashboard`);
-        else router.replace('/login?registered=1');
+          router.replace(invitationHash ? `/invitations/accept#token=${invitationHash.slice('#invite='.length)}` : `/t/${data.tenant_id}/dashboard`);
+        else router.replace(`/login?registered=1${invitationHash}`);
       } else {
         const memberships = await fetch('/api/auth/me/tenants', {
           cache: 'no-store',
@@ -115,7 +120,9 @@ export function AuthForm({ mode, initialNotice = '' }: { mode: Mode; initialNoti
         const data = (await memberships.json()) as {
           items: { tenant_id: string }[];
         };
-        if (data.items.length === 1)
+        if (invitationHash)
+          router.replace(`/invitations/accept#token=${invitationHash.slice('#invite='.length)}`);
+        else if (data.items.length === 1)
           router.replace(`/t/${data.items[0].tenant_id}/dashboard`);
         else router.replace('/workspaces');
       }
@@ -239,8 +246,8 @@ export function AuthForm({ mode, initialNotice = '' }: { mode: Mode; initialNoti
           aria-label="Account links"
           className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm text-[var(--accent)] underline"
         >
-          {mode !== 'login' && <Link href="/login">Sign in</Link>}
-          {mode !== 'register' && <Link href="/register">Create account</Link>}
+          {mode !== 'login' && <Link href={`/login${invitationHash}`}>Sign in</Link>}
+          {mode !== 'register' && <Link href={`/register${invitationHash}`}>Create account</Link>}
 
         </nav>
       </div>

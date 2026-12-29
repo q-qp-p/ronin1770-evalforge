@@ -1,11 +1,9 @@
-"""Tenant-scoped account lookup and email invitation contracts."""
+"""Tenant-scoped account lookup and manual invitation contracts."""
 
 import asyncio
 import hashlib
 import secrets
-import smtplib
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from typing import Annotated
 from uuid import UUID
 
@@ -71,26 +69,9 @@ async def lookup_account(payload: EmailRequest, request: Request, settings: Anno
     return await asyncio.to_thread(_lookup, session, context, payload.email, user.id)
 
 
-def _send(settings: Settings, email: str, token: str) -> None:
-    if not settings.smtp_host or not settings.smtp_from_address or (settings.environment in {"staging", "production"} and not settings.frontend_public_origin.startswith("https://")):
-        raise ApplicationError("Invitation delivery unavailable.", code="invitation_delivery_unavailable", status_code=503)
-    message = EmailMessage()
-    message["Subject"] = "Your EvalForge workspace invitation"
-    message["From"] = settings.smtp_from_address
-    message["To"] = email
-    message.set_content(f"Open this link within 72 hours to accept your invitation:\n{settings.frontend_public_origin.rstrip('/')}/invitations/accept?token={token}\n")
-    try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
-            if settings.smtp_use_tls:
-                smtp.starttls()
-            if settings.smtp_username and settings.smtp_password:
-                smtp.login(settings.smtp_username, settings.smtp_password.get_secret_value())
-            smtp.send_message(message)
-    except (OSError, smtplib.SMTPException) as exc:
-        raise ApplicationError("Invitation delivery unavailable.", code="invitation_delivery_unavailable", status_code=503) from exc
-
-
-def _invite(session: Session, context: TenantContext, email: str, role: MembershipRole, actor: UUID, settings: Settings) -> None:
+def _invite(session: Session, context: TenantContext, email: str, role: MembershipRole, actor: UUID, settings: Settings) -> dict:
+    if not settings.frontend_public_origin or (settings.environment in {"staging", "production"} and not settings.frontend_public_origin.startswith("https://")):
+        raise ApplicationError("Invitation links unavailable.", code="invitation_link_unavailable", status_code=503)
     check_owner_permissions(context.role, role)
     normalized = normalize_email(email)
     now = datetime.now(timezone.utc)
@@ -108,9 +89,9 @@ def _invite(session: Session, context: TenantContext, email: str, role: Membersh
     invitation = MembershipInvitation(tenant_id=context.tenant_id, email=normalized, role=role.value, token_hash=_digest(raw), status="pending", expires_at=now + timedelta(hours=72))
     session.add(invitation)
     session.flush()
-    _send(settings, normalized, token)
     record_event(session, action="membership.invite", resource_type="membership_invitation", resource_id=invitation.id, tenant_id=context.tenant_id, user_id=actor, status="success")
     session.commit()
+    return {"status": "created", "url": f"{settings.frontend_public_origin.rstrip('/')}/invitations/accept#token={token}", "expires_at": invitation.expires_at}
 
 
 @router.post("/tenants/{tenant_id}/memberships/invitations", status_code=202)
@@ -119,7 +100,7 @@ async def invite_account(payload: InviteRequest, request: Request, settings: Ann
     await asyncio.to_thread(_limit, session, request, settings, user.id, context.tenant_id, "membership_invite", 10)
     context = await access()
     try:
-        await asyncio.to_thread(
+        result = await asyncio.to_thread(
             audited_write,
             session,
             lambda: _invite(session, context, payload.email, payload.role, user.id, settings),
@@ -131,7 +112,7 @@ async def invite_account(payload: InviteRequest, request: Request, settings: Ann
     except Exception:
         await asyncio.to_thread(session.rollback)
         raise
-    return {"status": "sent"}
+    return result
 
 
 def _accept(session: Session, actor: User, token: str) -> dict:

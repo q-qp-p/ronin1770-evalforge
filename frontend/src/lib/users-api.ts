@@ -105,7 +105,7 @@ export function updateMembership(tenantId: string, membershipId: string, change:
   return usersRequest(`${membershipPath(tenantId)}/browser/${encodeURIComponent(membershipId)}`, 'PATCH', change, signal);
 }
 
-export function inviteMembership(tenantId: string, email: string, role: Role, signal?: AbortSignal): Promise<{ status: 'sent' }> {
+export function inviteMembership(tenantId: string, email: string, role: Role, signal?: AbortSignal): Promise<{ status: 'created'; url: string; expires_at: string }> {
   return usersRequest(`${membershipPath(tenantId)}/invitations`, 'POST', { email, role }, signal);
 }
 
