@@ -54,6 +54,25 @@ it('retries safe reads but never retries a failed mutation', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
+it('does not retry or report an intentionally aborted queue request', async () => {
+  const controller = new AbortController();
+  const aborted = new DOMException('The operation was aborted.', 'AbortError');
+  const fetchMock = vi.fn().mockImplementation(async () => {
+    controller.abort();
+    throw aborted;
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await expect(
+    evaluationRequest('tenant', 'evaluation-queue/tasks', {
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(aborted);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(log).not.toHaveBeenCalled();
+  log.mockRestore();
+});
+
 it('does not retry a failed submission', async () => {
   const fetchMock = vi
     .fn()

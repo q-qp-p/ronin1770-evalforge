@@ -1,7 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { evaluationRequest, jsonRequest } from '@/lib/evaluation-api';
+import Link from 'next/link';
+import {
+  evaluationAllPages,
+  evaluationRequest,
+  jsonRequest,
+  type QueueItem,
+} from '@/lib/evaluation-api';
 import { ApiError, errorMessage } from '@/lib/api';
 
 type Criterion = {
@@ -17,7 +23,11 @@ type Criterion = {
 };
 type Detail = {
   task_id: string;
+  assignment_id: string;
+  batch_label: string;
   neutral_label: string;
+  position: number;
+  total: number;
   status: string;
   prompt: string;
   context: string | null;
@@ -51,12 +61,129 @@ export function ServerEvaluationWorkspace({
   const [busy, setBusy] = useState(false);
   const replayKey = useRef(crypto.randomUUID());
   const [conflict, setConflict] = useState(false);
+  const [activeTab, setActiveTab] = useState<'response' | 'rubric'>('response');
+  const responseTab = useRef<HTMLButtonElement>(null);
+  const rubricTab = useRef<HTMLButtonElement>(null);
+  const [neighbors, setNeighbors] = useState<{
+    previous: QueueItem | null;
+    next: QueueItem | null;
+  }>({ previous: null, next: null });
+  const [navigationError, setNavigationError] = useState('');
+  const baseline = useRef('');
+  const currentForm = JSON.stringify({ scores, rationales, feedback });
+  const dirty =
+    !!detail &&
+    detail.status !== 'submitted' &&
+    currentForm !== baseline.current;
+  const navigationAtRisk = dirty || busy;
+
+  useEffect(() => {
+    let cancelled = false;
+    void evaluationAllPages<QueueItem>(tenantId, 'evaluation-queue/tasks')
+      .then((items) => {
+        if (cancelled) return;
+        const index = items.findIndex((item) => item.task_id === taskId);
+        if (index < 0) return;
+        const sameAssignment = (item: QueueItem | undefined) =>
+          item?.assignment_id === items[index].assignment_id ? item : null;
+        setNeighbors({
+          previous: sameAssignment(items[index - 1]),
+          next: sameAssignment(items[index + 1]),
+        });
+      })
+      .catch(() => {
+        if (!cancelled)
+          setNavigationError(
+            'Task navigation is unavailable. Return to My evaluation queue to choose a task.',
+          );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tenantId, taskId]);
+
+  useEffect(() => {
+    if (!navigationAtRisk) return;
+    const message = 'Leave this evaluation? Unsaved changes will be lost.';
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = message;
+    };
+    const linkClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const target = event.target;
+      const link =
+        target instanceof Element
+          ? (target.closest('a[href]') as HTMLAnchorElement | null)
+          : null;
+      if (
+        !link ||
+        link.target === '_blank' ||
+        link.hasAttribute('download') ||
+        link.origin !== window.location.origin ||
+        link.href === window.location.href
+      )
+        return;
+      if (!window.confirm(message)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    document.addEventListener('click', linkClick, true);
+    window.history.pushState(
+      { evalforgeEvaluationGuard: true },
+      '',
+      window.location.href,
+    );
+    const backNavigation = () => {
+      if (window.confirm(message)) {
+        window.removeEventListener('popstate', backNavigation);
+        window.history.back();
+      } else {
+        window.history.pushState(
+          { evalforgeEvaluationGuard: true },
+          '',
+          window.location.href,
+        );
+      }
+    };
+    window.addEventListener('popstate', backNavigation);
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload);
+      document.removeEventListener('click', linkClick, true);
+      window.removeEventListener('popstate', backNavigation);
+    };
+  }, [navigationAtRisk]);
   async function reload() {
     try {
       const data = await evaluationRequest<Detail>(
         tenantId,
         `evaluation-queue/tasks/${encodeURIComponent(taskId)}`,
       );
+      baseline.current = JSON.stringify({
+        scores: Object.fromEntries(
+          (data.draft?.criteria ?? []).map((score) => [
+            score.criterion_key,
+            String(score.selected_option_id ?? score.value ?? ''),
+          ]),
+        ),
+        rationales: Object.fromEntries(
+          (data.draft?.criteria ?? []).map((score) => [
+            score.criterion_key,
+            score.rationale ?? '',
+          ]),
+        ),
+        feedback: data.draft?.feedback ?? '',
+      });
       setDetail(data);
       setScores(
         Object.fromEntries(
@@ -88,6 +215,21 @@ export function ServerEvaluationWorkspace({
       `evaluation-queue/tasks/${encodeURIComponent(taskId)}`,
     )
       .then((data) => {
+        baseline.current = JSON.stringify({
+          scores: Object.fromEntries(
+            (data.draft?.criteria ?? []).map((score) => [
+              score.criterion_key,
+              String(score.selected_option_id ?? score.value ?? ''),
+            ]),
+          ),
+          rationales: Object.fromEntries(
+            (data.draft?.criteria ?? []).map((score) => [
+              score.criterion_key,
+              score.rationale ?? '',
+            ]),
+          ),
+          feedback: data.draft?.feedback ?? '',
+        });
         setDetail(data);
         setScores(
           Object.fromEntries(
@@ -137,6 +279,7 @@ export function ServerEvaluationWorkspace({
 
   async function saveDraft() {
     if (!detail) return;
+    const savedForm = currentForm;
     setBusy(true);
     try {
       const saved = await evaluationRequest<{ revision: number }>(
@@ -153,6 +296,7 @@ export function ServerEvaluationWorkspace({
         status: 'in_progress',
         draft: { criteria: [], feedback, revision: saved.revision },
       });
+      baseline.current = savedForm;
       setError('');
     } catch (cause) {
       setConflict(cause instanceof ApiError && cause.kind === 'conflict');
@@ -181,6 +325,7 @@ export function ServerEvaluationWorkspace({
         ),
       );
       setDetail({ ...detail, status: 'submitted' });
+      baseline.current = currentForm;
       setError('');
     } catch (cause) {
       setConflict(cause instanceof ApiError && cause.kind === 'conflict');
@@ -197,125 +342,263 @@ export function ServerEvaluationWorkspace({
       </p>
     );
   if (!detail) return <p role="status">Loading evaluation…</p>;
+  const taskHref = (item: QueueItem) =>
+    item.status === 'submitted' && item.submission_id
+      ? `/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(item.submission_id)}`
+      : `/t/${encodeURIComponent(tenantId)}/evaluation/${encodeURIComponent(item.task_id)}`;
+  const tabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>,
+    tab: 'response' | 'rubric',
+  ) => {
+    if (
+      event.key !== 'ArrowLeft' &&
+      event.key !== 'ArrowRight' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    )
+      return;
+    event.preventDefault();
+    const target =
+      event.key === 'Home'
+        ? 'response'
+        : event.key === 'End'
+          ? 'rubric'
+          : tab === 'response'
+            ? 'rubric'
+            : 'response';
+    setActiveTab(target);
+    (target === 'response' ? responseTab : rubricTab).current?.focus();
+  };
   return (
-    <section className="max-w-3xl space-y-5">
-      <h1 className="text-2xl font-bold">{detail.neutral_label}</h1>
+    <section className="min-w-0 space-y-4">
+      <header className="sticky top-0 z-20 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
+        <p className="text-sm">
+          {detail.batch_label} · Task {detail.position} of {detail.total} ·{' '}
+          {dirty
+            ? 'Unsaved changes'
+            : detail.status === 'submitted'
+              ? 'Submitted'
+              : detail.draft
+                ? 'Draft saved'
+                : 'No draft saved'}
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="mr-auto text-xl font-bold">{detail.neutral_label}</h2>
+          {neighbors.previous && (
+            <Link
+              className="rounded border px-3 py-2"
+              href={taskHref(neighbors.previous)}
+            >
+              Previous task
+            </Link>
+          )}
+          {neighbors.next && (
+            <Link
+              className="rounded border px-3 py-2"
+              href={taskHref(neighbors.next)}
+            >
+              Next task
+            </Link>
+          )}
+          <Link
+            className="rounded border px-3 py-2"
+            href={`/t/${encodeURIComponent(tenantId)}/my-queue`}
+          >
+            My evaluation queue
+          </Link>
+        </div>
+        {navigationError && <p role="status">{navigationError}</p>}
+      </header>
       <p className="text-sm">
         Structured model and provider details are hidden. Prompt and response
         text may identify a model.
       </p>
-      <article className="panel p-4">
-        <h2 className="font-bold">Prompt</h2>
-        <pre className="whitespace-pre-wrap">{detail.prompt}</pre>
-        {detail.context && (
-          <>
-            <h3 className="mt-3 font-bold">Context</h3>
-            <pre className="whitespace-pre-wrap">{detail.context}</pre>
-          </>
-        )}
-      </article>
-      <article className="panel p-4">
-        <h2 className="font-bold">Response</h2>
-        <pre className="whitespace-pre-wrap">{detail.response_text}</pre>
-      </article>
-      {detail.status === 'submitted' ? (
-        <p role="status">Evaluation submitted.</p>
-      ) : (
-        <div className="panel space-y-4 p-4">
-          {detail.criteria.map((criterion) => (
-            <label className="block" key={criterion.key}>
-              <strong>{criterion.label}</strong>
-              {criterion.guidance && <p>{criterion.guidance}</p>}
-              <select
-                className="mt-1 block w-full rounded border p-2"
-                value={scores[criterion.key] ?? ''}
-                onChange={(event) =>
-                  setScores({ ...scores, [criterion.key]: event.target.value })
-                }
-              >
-                <option value="">Select a score</option>
-                {criterion.kind === 'numeric' &&
-                  criterion.scale &&
-                  Array.from(
-                    {
-                      length:
-                        Math.floor(
-                          (criterion.scale.max - criterion.scale.min) /
-                            criterion.scale.step,
-                        ) + 1,
-                    },
-                    (_, i) => criterion.scale!.min + i * criterion.scale!.step,
-                  ).map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                {criterion.kind === 'pass_fail' && (
-                  <>
-                    <option value="pass">Pass</option>
-                    <option value="fail">Fail</option>
-                  </>
-                )}
-                {criterion.kind === 'labeled' &&
-                  criterion.options?.map((option) => (
-                    <option key={option.id} value={option.id}>
-                      {option.label}
-                    </option>
-                  ))}
-                {criterion.allow_na && (
-                  <option value="not_applicable">Not applicable</option>
-                )}
-                {criterion.allow_unable && (
-                  <option value="unable_to_verify">Unable to verify</option>
-                )}
-              </select>
-              {criterion.require_rationale && (
+      <div
+        role="tablist"
+        aria-label="Evaluation sections"
+        className="flex gap-2 md:hidden"
+      >
+        <button
+          ref={responseTab}
+          id="evaluation-response-tab"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'response'}
+          aria-controls="evaluation-response-panel"
+          tabIndex={activeTab === 'response' ? 0 : -1}
+          className="rounded border px-4 py-2"
+          onClick={() => setActiveTab('response')}
+          onKeyDown={(event) => tabKeyDown(event, 'response')}
+        >
+          Response
+        </button>
+        <button
+          ref={rubricTab}
+          id="evaluation-rubric-tab"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'rubric'}
+          aria-controls="evaluation-rubric-panel"
+          tabIndex={activeTab === 'rubric' ? 0 : -1}
+          className="rounded border px-4 py-2"
+          onClick={() => setActiveTab('rubric')}
+          onKeyDown={(event) => tabKeyDown(event, 'rubric')}
+        >
+          Rubric
+        </button>
+      </div>
+      <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
+        <div
+          id="evaluation-response-panel"
+          role="tabpanel"
+          aria-labelledby="evaluation-response-tab"
+          tabIndex={0}
+          className={`${activeTab === 'response' ? '' : 'hidden'} min-w-0 space-y-4 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
+        >
+          <article className="panel min-w-0 p-4">
+            <h2 className="font-bold">Prompt</h2>
+            <pre className="whitespace-pre-wrap break-words">
+              {detail.prompt}
+            </pre>
+            {detail.context && (
+              <details className="mt-3">
+                <summary className="cursor-pointer font-bold">Context</summary>
+                <pre className="whitespace-pre-wrap break-words">
+                  {detail.context}
+                </pre>
+              </details>
+            )}
+          </article>
+          <article className="panel min-w-0 p-4">
+            <h2 className="font-bold">Response</h2>
+            <pre className="whitespace-pre-wrap break-words">
+              {detail.response_text}
+            </pre>
+          </article>
+        </div>
+        <div
+          id="evaluation-rubric-panel"
+          role="tabpanel"
+          aria-labelledby="evaluation-rubric-tab"
+          tabIndex={0}
+          className={`${activeTab === 'rubric' ? '' : 'hidden'} min-w-0 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
+        >
+          {detail.status === 'submitted' ? (
+            <p role="status">Evaluation submitted.</p>
+          ) : (
+            <div className="panel min-w-0 space-y-4 p-4">
+              <h2 className="font-bold">Rubric</h2>
+              {detail.criteria.map((criterion) => (
+                <label className="block" key={criterion.key}>
+                  <strong>{criterion.label}</strong>
+                  {criterion.guidance && <p>{criterion.guidance}</p>}
+                  <select
+                    aria-label={criterion.label}
+                    className="mt-1 block w-full rounded border p-2"
+                    value={scores[criterion.key] ?? ''}
+                    onChange={(event) =>
+                      setScores({
+                        ...scores,
+                        [criterion.key]: event.target.value,
+                      })
+                    }
+                  >
+                    <option value="">Select a score</option>
+                    {criterion.kind === 'numeric' &&
+                      criterion.scale &&
+                      Array.from(
+                        {
+                          length:
+                            Math.floor(
+                              (criterion.scale.max - criterion.scale.min) /
+                                criterion.scale.step,
+                            ) + 1,
+                        },
+                        (_, i) =>
+                          criterion.scale!.min + i * criterion.scale!.step,
+                      ).map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                        </option>
+                      ))}
+                    {criterion.kind === 'pass_fail' && (
+                      <>
+                        <option value="pass">Pass</option>
+                        <option value="fail">Fail</option>
+                      </>
+                    )}
+                    {criterion.kind === 'labeled' &&
+                      criterion.options?.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    {criterion.allow_na && (
+                      <option value="not_applicable">Not applicable</option>
+                    )}
+                    {criterion.allow_unable && (
+                      <option value="unable_to_verify">Unable to verify</option>
+                    )}
+                  </select>
+                  {criterion.require_rationale && (
+                    <textarea
+                      className="mt-2 block w-full rounded border p-2"
+                      aria-label={`${criterion.label} rationale`}
+                      value={rationales[criterion.key] ?? ''}
+                      onChange={(event) =>
+                        setRationales({
+                          ...rationales,
+                          [criterion.key]: event.target.value,
+                        })
+                      }
+                    />
+                  )}
+                </label>
+              ))}
+              <label className="block">
+                Feedback
                 <textarea
-                  className="mt-2 block w-full rounded border p-2"
-                  aria-label={`${criterion.label} rationale`}
-                  value={rationales[criterion.key] ?? ''}
-                  onChange={(event) =>
-                    setRationales({
-                      ...rationales,
-                      [criterion.key]: event.target.value,
-                    })
-                  }
+                  className="mt-1 block w-full rounded border p-2"
+                  value={feedback}
+                  onChange={(event) => setFeedback(event.target.value)}
                 />
+              </label>
+              {error && (
+                <p role="alert">
+                  {error}
+                  {conflict ? (
+                    <>
+                      {' '}
+                      Your unsaved edits are still here. Reloading will replace
+                      them with the server version.{' '}
+                      <button
+                        className="underline"
+                        onClick={() => void reload()}
+                      >
+                        Reload server version
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {' '}
+                      <button
+                        className="underline"
+                        onClick={() => void reload()}
+                      >
+                        Check server state
+                      </button>
+                    </>
+                  )}
+                </p>
               )}
-            </label>
-          ))}
-          <label className="block">
-            Feedback
-            <textarea
-              className="mt-1 block w-full rounded border p-2"
-              value={feedback}
-              onChange={(event) => setFeedback(event.target.value)}
-            />
-          </label>
-          {error && (
-            <p role="alert">
-              {error}
-              {conflict ? (
-                <>
-                  {' '}
-                  Your unsaved edits are still here. Reloading will replace them
-                  with the server version.{' '}
-                  <button className="underline" onClick={() => void reload()}>
-                    Reload server version
-                  </button>
-                </>
-              ) : (
-                <>
-                  {' '}
-                  <button className="underline" onClick={() => void reload()}>
-                    Check server state
-                  </button>
-                </>
-              )}
-            </p>
+            </div>
           )}
+        </div>
+      </div>
+      {detail.status !== 'submitted' && (
+        <footer className="sticky bottom-0 z-20 flex flex-wrap gap-2 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
           <button
-            className="mr-2 rounded border p-2"
+            className="rounded border p-2"
             disabled={busy}
             onClick={saveDraft}
           >
@@ -336,7 +619,7 @@ export function ServerEvaluationWorkspace({
           >
             Submit evaluation
           </button>
-        </div>
+        </footer>
       )}
     </section>
   );

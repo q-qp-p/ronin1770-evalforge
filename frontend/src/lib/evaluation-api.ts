@@ -62,7 +62,8 @@ export async function evaluationRequest<T>(
         ...init,
         headers,
       });
-    } catch {
+    } catch (cause) {
+      if (init?.signal?.aborted) throw cause;
       if (safe && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt));
         continue;
