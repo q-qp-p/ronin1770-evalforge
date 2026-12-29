@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   evaluationAllPages,
   evaluationRequest,
@@ -9,7 +10,6 @@ import {
   type QueueItem,
 } from '@/lib/evaluation-api';
 import { ApiError, errorMessage } from '@/lib/api';
-import { weightedPreview } from '@/lib/weighted-score';
 
 type Criterion = {
   key: string;
@@ -31,6 +31,7 @@ type Detail = {
   assignment_id: string;
   batch_label: string;
   neutral_label: string;
+  rubric: { name: string; version: number };
   position: number;
   total: number;
   status: string;
@@ -39,7 +40,7 @@ type Detail = {
   response_text: string;
   criteria: Criterion[];
   revision: number;
-  submission?: { weighted_total: string | number | null; weighted_total_reason: string | null };
+  submission?: { id: string; weighted_total: string | number | null; weighted_total_reason: string | null };
   draft?: {
     criteria: {
       criterion_key: string;
@@ -66,7 +67,16 @@ export function ServerEvaluationWorkspace({
   const [rationales, setRationales] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const replayKey = useRef(crypto.randomUUID());
+  const router = useRouter();
+  const [reviewing, setReviewing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [retryVerified, setRetryVerified] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
+  const submitting = useRef(false);
+  const attempt = useRef<{ key: string; body: string } | null>(null);
   const [conflict, setConflict] = useState(false);
   const [activeTab, setActiveTab] = useState<'response' | 'rubric'>('response');
   const responseTab = useRef<HTMLButtonElement>(null);
@@ -210,7 +220,13 @@ export function ServerEvaluationWorkspace({
         ),
       );
       setFeedback(data.draft?.feedback ?? '');
-      replayKey.current = crypto.randomUUID();
+      if (data.status === 'submitted' && data.submission?.id) {
+        router.push(`/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(data.submission.id)}`);
+      }
+      attempt.current = null;
+      setUncertain(false);
+      setRetryVerified(false);
+      setReviewing(false);
       setConflict(false);
       setError('');
     } catch (cause) {
@@ -223,6 +239,10 @@ export function ServerEvaluationWorkspace({
       `evaluation-queue/tasks/${encodeURIComponent(taskId)}`,
     )
       .then((data) => {
+        if (data.status === 'submitted' && data.submission?.id) {
+          router.push(`/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(data.submission.id)}`);
+          return;
+        }
         baseline.current = JSON.stringify({
           scores: Object.fromEntries(
             (data.draft?.criteria ?? []).map((score) => [
@@ -259,7 +279,7 @@ export function ServerEvaluationWorkspace({
         setFeedback(data.draft?.feedback ?? '');
       })
       .catch((cause) => setError(errorMessage(cause)));
-  }, [tenantId, taskId]);
+  }, [tenantId, taskId, router]);
 
   function scorePayload() {
     return detail!.criteria
@@ -315,33 +335,101 @@ export function ServerEvaluationWorkspace({
     }
   }
 
-  async function submit() {
-    if (!detail) return;
+  useEffect(() => {
+    if (confirming) confirmButton.current?.focus();
+    else if (reviewing) reviewButton.current?.focus();
+  }, [confirming, reviewing]);
+
+  const missingRequired = detail?.criteria.filter((criterion) =>
+    (criterion.required && !scores[criterion.key]) ||
+    (Boolean(scores[criterion.key]) && criterion.require_rationale && !rationales[criterion.key]?.trim()),
+  ) ?? [];
+
+  function startReview() {
+    if (!detail || busy || missingRequired.length) return;
+    setActiveTab('rubric');
+    setReviewing(true);
+    setAnnouncement('Review scores and comments before final confirmation.');
+  }
+
+  async function reconcile() {
+    const current = await evaluationRequest<Detail>(tenantId, `evaluation-queue/tasks/${encodeURIComponent(taskId)}`);
+    if (current.status === 'submitted' && current.submission?.id) {
+      setAnnouncement('Submission confirmed. Opening the read-only receipt.');
+      router.push(`/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(current.submission.id)}`);
+      return true;
+    }
+    if (current.revision !== detail?.revision || (current.draft?.revision ?? 0) !== (detail.draft?.revision ?? 0)) {
+      setConflict(true);
+      setError('Task or draft changed. Reload the server version before submitting.');
+      setUncertain(false);
+      setRetryVerified(false);
+      attempt.current = null;
+      return true;
+    }
+    if (current.status !== 'pending' && current.status !== 'in_progress') {
+      setError('Task is no longer available for submission. Reload the server version.');
+      setUncertain(false);
+      setRetryVerified(false);
+      attempt.current = null;
+      return true;
+    }
+    setUncertain(true);
+    setRetryVerified(true);
+    setError('No submission is visible yet. You may retry the identical request.');
+    return false;
+  }
+
+  async function checkServerState() {
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
+    setRetryVerified(false);
+    try { await reconcile(); }
+    catch { setError('Could not check server state. Try checking again.'); }
+    finally { submitting.current = false; setBusy(false); }
+  }
+
+  async function submit() {
+    if (!detail || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    setRetryVerified(false);
+    setConfirming(false);
+    setAnnouncement('Submission pending.');
     try {
-      const submitted = await evaluationRequest<{ weighted_total: string | number | null; weighted_total_reason: string | null }>(
-        tenantId,
-        `evaluation-queue/tasks/${encodeURIComponent(taskId)}/submissions`,
-        jsonRequest(
-          'POST',
-          {
-            criteria: scorePayload(),
-            feedback,
+      if (!attempt.current) {
+        attempt.current = {
+          key: crypto.randomUUID(),
+          body: JSON.stringify({
+            criteria: scorePayload(), feedback,
             expected_draft_revision: detail.draft?.revision ?? 0,
             expected_task_revision: detail.revision,
-          },
-          replayKey.current,
-        ),
+          }),
+        };
+      }
+      const submitted = await evaluationRequest<{ submission_id: string }>(
+        tenantId,
+        `evaluation-queue/tasks/${encodeURIComponent(taskId)}/submissions`,
+        { method: 'POST', body: attempt.current.body, headers: { 'content-type': 'application/json', 'Idempotency-Key': attempt.current.key } },
       );
-      setSubmittedTotal(submitted);
-      setDetail({ ...detail, status: 'submitted' });
-      baseline.current = currentForm;
+      setAnnouncement('Submission confirmed. Opening the read-only receipt.');
       setError('');
+      router.push(`/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(submitted.submission_id)}`);
     } catch (cause) {
-      setConflict(cause instanceof ApiError && cause.kind === 'conflict');
-      setError(errorMessage(cause));
+      if (cause instanceof ApiError && (cause.kind === 'network' || cause.kind === 'server' || cause.code === 'already_submitted')) {
+        setAnnouncement('Submission outcome uncertain. Checking the server.');
+        try { await reconcile(); }
+        catch { setUncertain(true); setRetryVerified(false); setError('Could not verify submission. Check server state before retrying.'); }
+      } else {
+        setConflict(cause instanceof ApiError && cause.kind === 'conflict');
+        setError(errorMessage(cause));
+        attempt.current = null;
+        setReviewing(false);
+      }
     } finally {
       setBusy(false);
+      submitting.current = false;
     }
   }
 
@@ -352,14 +440,7 @@ export function ServerEvaluationWorkspace({
       </p>
     );
   if (!detail) return <p role="status">Loading evaluation…</p>;
-  const preview = weightedPreview(detail.criteria, scores);
-  const total = detail.status === 'submitted'
-    ? submittedTotal?.weighted_total == null ? null : Number(submittedTotal.weighted_total).toFixed(2)
-    : preview;
-  const legacyUnavailable = detail.criteria.some((criterion) =>
-    criterion.kind === 'labeled' && criterion.normalization_min == null && Boolean(scores[criterion.key]),
-  ) || submittedTotal?.weighted_total_reason === 'LEGACY_LABEL_BOUNDS_UNAVAILABLE';
-  const missingRequired = detail.criteria.filter((criterion) => criterion.required && !scores[criterion.key]);
+  const total = submittedTotal?.weighted_total == null ? null : Number(submittedTotal.weighted_total).toFixed(2);
   const taskHref = (item: QueueItem) =>
     item.status === 'submitted' && item.submission_id
       ? `/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(item.submission_id)}`
@@ -387,6 +468,55 @@ export function ServerEvaluationWorkspace({
     setActiveTab(target);
     (target === 'response' ? responseTab : rubricTab).current?.focus();
   };
+  if (reviewing) return (
+    <section className="mx-auto max-w-3xl space-y-4 p-3" aria-labelledby="review-title">
+      <h1 id="review-title" className="text-2xl font-bold">Review submission</h1>
+      <p>{detail.neutral_label} · {detail.batch_label} · {detail.rubric.name} version {detail.rubric.version}</p>
+      <p role="status" aria-live="polite">{announcement}</p>
+      <p>Check every score and comment. Final submissions cannot be edited.</p>
+      <p>The server-calculated weighted total will appear on the receipt after submission.</p>
+      <div className="overflow-x-auto rounded border">
+        <table className="w-full min-w-[32rem] text-left">
+          <thead><tr><th scope="col" className="p-2">Criterion</th><th scope="col" className="p-2">Weight</th><th scope="col" className="p-2">Score</th><th scope="col" className="p-2">Rationale</th></tr></thead>
+          <tbody>{detail.criteria.map((criterion) => <tr key={criterion.key} className="border-t">
+            <th scope="row" className="p-2">{criterion.label}{criterion.required ? ' (required)' : ''}</th>
+            <td className="p-2">{criterion.weight}%</td>
+            <td className="p-2">{criterion.kind === 'labeled' ? criterion.options?.find((option) => option.id === scores[criterion.key])?.label ?? '—' : scores[criterion.key] || '—'}</td>
+            <td className="whitespace-pre-wrap break-words p-2">{rationales[criterion.key]?.trim() || '—'}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <div className="rounded border p-3"><h2 className="font-bold">Overall feedback</h2><p className="whitespace-pre-wrap break-words">{feedback.trim() || 'No feedback'}</p></div>
+      {error && <p role="alert">{error}</p>}
+      {uncertain && <div className="space-y-2" role="status">
+        <p>Submission outcome is uncertain. Check the server before retrying the identical request.</p>
+        <button className="rounded border p-2" disabled={busy} onClick={() => void checkServerState()}>Check server state</button>{' '}
+        <button className="rounded border p-2" disabled={busy || !retryVerified} onClick={() => void submit()}>Retry identical submission</button>
+      </div>}
+      {!uncertain && <div className="flex flex-wrap gap-2">
+        <button ref={reviewButton} className="rounded border p-2" disabled={busy} onClick={() => { setReviewing(false); setConfirming(false); setError(''); }}>Edit scores</button>
+        <button className="rounded border p-2" disabled={busy || missingRequired.length > 0} onClick={() => setConfirming(true)}>Confirm submission</button>
+      </div>}
+      {confirming && <div role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-warning" onKeyDown={(event) => {
+        if (event.key === 'Escape') setConfirming(false);
+        if (event.key === 'Tab') {
+          const controls = (event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+          if (controls.length < 2) return;
+          if (event.shiftKey && document.activeElement === controls[0]) { event.preventDefault(); controls[controls.length - 1].focus(); }
+          else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) { event.preventDefault(); controls[0].focus(); }
+        }
+      }} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="w-full max-w-md space-y-4 rounded bg-[var(--panel)] p-5 text-[var(--foreground)]">
+          <h2 id="confirm-title" className="text-xl font-bold">Submit this evaluation?</h2>
+          <p id="confirm-warning">This submission is final and cannot be edited or withdrawn.</p>
+          <div className="flex gap-2">
+            <button className="rounded border p-2" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+            <button ref={confirmButton} className="rounded border p-2" disabled={busy} onClick={() => void submit()}>Submit final evaluation</button>
+          </div>
+        </div>
+      </div>}
+    </section>
+  );
   return (
     <section className="min-w-0 space-y-4">
       <header className="sticky top-0 z-20 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-3 shadow-sm">
@@ -501,9 +631,9 @@ export function ServerEvaluationWorkspace({
           tabIndex={0}
           className={`${activeTab === 'rubric' ? '' : 'hidden'} min-w-0 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
         >
-          <p role="status">{detail.status === 'submitted' ? 'Weighted total' : 'Provisional weighted total'}: {total == null ? '—' : `${total}%`}</p>
+          {detail.status === 'submitted' && <p role="status">Weighted total: {total == null ? '—' : `${total}%`}</p>}
           {detail.status !== 'submitted' && missingRequired.length > 0 && <p role="status">Incomplete: {missingRequired.length} required score{missingRequired.length === 1 ? '' : 's'} missing.</p>}
-          {total == null && legacyUnavailable && <p>Weighted total unavailable for this rubric version.</p>}
+          {detail.status === 'submitted' && total == null && <p>Weighted total unavailable for this rubric version.</p>}
           {detail.status === 'submitted' ? (
             <p role="status">Evaluation submitted.</p>
           ) : (
@@ -655,9 +785,9 @@ export function ServerEvaluationWorkspace({
                     !rationales[criterion.key]?.trim()),
               )
             }
-            onClick={submit}
+            onClick={startReview}
           >
-            Submit evaluation
+            Review submission
           </button>
         </footer>
       )}

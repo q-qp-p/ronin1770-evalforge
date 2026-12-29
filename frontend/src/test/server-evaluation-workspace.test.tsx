@@ -9,6 +9,11 @@ import {
 } from '@testing-library/react';
 import { ServerEvaluationWorkspace } from '../components/server-evaluation-workspace';
 import { evaluationAllPages, evaluationRequest } from '../lib/evaluation-api';
+import { ApiError } from '../lib/api';
+
+const push = vi.fn();
+const router = { push };
+vi.mock('next/navigation', () => ({ useRouter: () => router }));
 
 vi.mock('../lib/evaluation-api', () => ({
   evaluationRequest: vi.fn(),
@@ -34,6 +39,7 @@ const detail = {
   assignment_id: 'batch',
   batch_label: 'Evaluation batch',
   neutral_label: 'Response B',
+  rubric: { name: 'Quality', version: 1 },
   position: 2,
   total: 3,
   status: 'pending',
@@ -46,6 +52,8 @@ const detail = {
       key: 'quality',
       label: 'Quality',
       kind: 'pass_fail',
+      weight: 100,
+      required: true,
       require_rationale: true,
     },
   ],
@@ -65,6 +73,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
+  push.mockClear();
 });
 
 it('shows authorized task position, navigation and escaped response text', async () => {
@@ -144,4 +153,102 @@ it('uses the current draft revision when saving and clears the unsaved indicator
     expected_draft_revision: 1,
     criteria: [{ criterion_key: 'quality', value: 'pass' }],
   });
+});
+
+async function openReview() {
+  await screen.findByRole('combobox', { name: 'Quality' });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Quality' }), { target: { value: 'pass' } });
+  expect(screen.getByRole('button', { name: 'Review submission' })).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Quality rationale' }), { target: { value: 'Evidence' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Review submission' }));
+  await screen.findByRole('heading', { name: 'Review submission' });
+}
+
+it('reviews values and comments before explicit final confirmation, then opens the receipt', async () => {
+  request.mockImplementation(async (_tenant, path) => path.endsWith('/submissions')
+    ? ({ submission_id: 'receipt-1' } as never) : (detail as never));
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await openReview();
+  expect(screen.getByText('Evidence')).toBeInTheDocument();
+  expect(screen.getByText('No feedback')).toBeInTheDocument();
+  expect(screen.getByText('Quality version 1', { exact: false })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('cannot be edited or withdrawn');
+  expect(screen.getByRole('button', { name: 'Submit final evaluation' })).toHaveFocus();
+  fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/t/tenant/evaluations/history/receipt-1'));
+  const call = request.mock.calls.find(([, path]) => path.endsWith('/submissions'));
+  expect(JSON.parse(String(call?.[2]?.body))).toMatchObject({ expected_draft_revision: 0, expected_task_revision: 1, criteria: [{ criterion_key: 'quality', value: 'pass', rationale: 'Evidence' }] });
+});
+
+it('prevents duplicate clicks while a submission is pending', async () => {
+  let resolveSubmission!: (value: unknown) => void;
+  request.mockImplementation(async (_tenant, path) => path.endsWith('/submissions')
+    ? await new Promise((resolve) => { resolveSubmission = resolve; }) as never : detail as never);
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await openReview();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
+  const finalButton = screen.getByRole('button', { name: 'Submit final evaluation' });
+  fireEvent.click(finalButton);
+  fireEvent.click(finalButton);
+  expect(request.mock.calls.filter(([, path]) => path.endsWith('/submissions'))).toHaveLength(1);
+  resolveSubmission({ submission_id: 'receipt-1' });
+  await waitFor(() => expect(push).toHaveBeenCalled());
+});
+
+it('reconciles a lost response and retries only the identical request', async () => {
+  let submissions = 0;
+  request.mockImplementation(async (_tenant, path) => {
+    if (path.endsWith('/submissions')) {
+      submissions++;
+      if (submissions === 1) throw new ApiError('network');
+      return { submission_id: 'receipt-1' } as never;
+    }
+    return detail as never;
+  });
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await openReview();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
+  const retry = await screen.findByRole('button', { name: 'Retry identical submission' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/t/tenant/evaluations/history/receipt-1'));
+  const calls = request.mock.calls.filter(([, path]) => path.endsWith('/submissions'));
+  expect(calls).toHaveLength(2);
+  expect(calls[0][2]?.body).toEqual(calls[1][2]?.body);
+  expect(calls[0][2]?.headers).toEqual(calls[1][2]?.headers);
+});
+
+it('opens the authoritative receipt when reconciliation finds a committed submission', async () => {
+  let reads = 0;
+  request.mockImplementation(async (_tenant, path) => {
+    if (path.endsWith('/submissions')) throw new ApiError('network');
+    reads++;
+    return reads === 1 ? detail as never : { ...detail, status: 'submitted', submission: { id: 'receipt-1' } } as never;
+  });
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await openReview();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith('/t/tenant/evaluations/history/receipt-1'));
+  expect(request.mock.calls.filter(([, path]) => path.endsWith('/submissions'))).toHaveLength(1);
+});
+
+it('blocks a stale revision and keeps the user on the scoring form', async () => {
+  request.mockImplementation(async (_tenant, path) => {
+    if (path.endsWith('/submissions')) throw new ApiError('conflict', 412, 'stale_revision');
+    return detail as never;
+  });
+  pages.mockResolvedValue(tasks as never);
+  render(<ServerEvaluationWorkspace tenantId="tenant" taskId="task-2" />);
+  await openReview();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm submission' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Submit final evaluation' }));
+  expect(await screen.findByRole('button', { name: 'Reload server version' })).toBeInTheDocument();
+  expect(push).not.toHaveBeenCalled();
 });

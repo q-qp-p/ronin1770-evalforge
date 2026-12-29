@@ -8,6 +8,7 @@ import { evaluationRequest } from '@/lib/evaluation-api';
 type Criterion = {
   key: string;
   label: string;
+  weight: number;
   options?: { id: string; label: string }[];
 };
 type SubmittedScore = {
@@ -18,12 +19,10 @@ type SubmittedScore = {
 };
 type Submission = {
   submission_id: string;
+  assignment_id: string;
   neutral_label: string;
   submitted_at: string;
   rubric: { name: string; version: number };
-  prompt?: string | null;
-  context?: string | null;
-  response_text?: string | null;
   criteria?: Criterion[];
   scores?: SubmittedScore[];
   feedback?: string | null;
@@ -124,6 +123,7 @@ export function SubmissionDetail({
     <section className="max-w-3xl space-y-5">
       {navigation}
       <h1 className="text-2xl font-bold">{detail.neutral_label}</h1>
+      <p>Evaluation batch {detail.assignment_id.slice(0, 8)} · Read-only submission. Scores and comments cannot be edited.</p>
       <p role="status">
         Submitted ·{' '}
         {Number.isNaN(submittedAt.getTime()) ? (
@@ -140,29 +140,6 @@ export function SubmissionDetail({
       <p>Weighted total: {detail.weighted_total == null ? '—' : `${Number(detail.weighted_total).toFixed(2)}%`}</p>
       {detail.weighted_total_reason === 'LEGACY_LABEL_BOUNDS_UNAVAILABLE' &&
         <p>Weighted total unavailable for this rubric version.</p>}
-      <p className="text-sm">
-        Structured model and provider details are hidden. Prompt and response
-        text may identify a model.
-      </p>
-      <article className="panel space-y-3 p-4">
-        <h2 className="text-lg font-bold">Response context</h2>
-        <h3 className="font-bold">Prompt</h3>
-        <pre className="whitespace-pre-wrap break-words">
-          {detail.prompt ?? 'Unavailable'}
-        </pre>
-        {detail.context && (
-          <>
-            <h3 className="font-bold">Context</h3>
-            <pre className="whitespace-pre-wrap break-words">
-              {detail.context}
-            </pre>
-          </>
-        )}
-        <h3 className="font-bold">Response</h3>
-        <pre className="whitespace-pre-wrap break-words">
-          {detail.response_text ?? 'Unavailable'}
-        </pre>
-      </article>
       <article className="panel space-y-3 p-4">
         <h2 className="text-lg font-bold">Submitted scores</h2>
         {!detail.scores ? (
@@ -173,7 +150,7 @@ export function SubmissionDetail({
               const score = scores.get(criterion.key);
               return (
                 <div key={criterion.key}>
-                  <dt className="font-semibold">{criterion.label}</dt>
+                  <dt className="font-semibold">{criterion.label} · {criterion.weight}% weight</dt>
                   <dd>
                     {score
                       ? scoreLabel(score, criterion)
