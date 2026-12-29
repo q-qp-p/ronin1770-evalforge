@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { RunComparison } from '@/components/run-comparison';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '@/lib/api';
 import {
@@ -40,7 +41,9 @@ export function ExperimentRuns({
   const [runTotal, setRunTotal] = useState(0);
   const [runOffset, setRunOffset] = useState(0);
   const [run, setRun] = useState<ExperimentRun | null>(null);
-  const [tab, setTab] = useState<'Overview' | 'Results' | 'Errors'>('Overview');
+  const [tab, setTab] = useState<'Overview' | 'Results' | 'Errors' | 'Compare'>(
+    'Overview',
+  );
   const [model, setModel] = useState('');
   const [status, setStatus] = useState('');
   const [datasetItem, setDatasetItem] = useState('');
@@ -63,11 +66,13 @@ export function ExperimentRuns({
     const restore = () => {
       const query = new URLSearchParams(window.location.search);
       setTab(
-        query.get('tab') === 'Errors'
-          ? 'Errors'
-          : query.get('tab') === 'Results' || query.has('response')
-            ? 'Results'
-            : 'Overview',
+        query.get('tab') === 'Compare'
+          ? 'Compare'
+          : query.get('tab') === 'Errors'
+            ? 'Errors'
+            : query.get('tab') === 'Results' || query.has('response')
+              ? 'Results'
+              : 'Overview',
       );
       setModel(query.get('model') ?? '');
       setStatus(query.get('status') ?? '');
@@ -145,7 +150,7 @@ export function ExperimentRuns({
   }, [tenantId, path, selectedId, onRunState]);
 
   const loadPage = useCallback(async () => {
-    if (!selectedId || tab === 'Overview') return;
+    if (!selectedId || tab === 'Overview' || tab === 'Compare') return;
     const sequence = ++pageSequence.current;
     const filters = new URLSearchParams({
       limit: String(PAGE),
@@ -377,17 +382,19 @@ export function ExperimentRuns({
         <div className="space-y-4 border-t border-[var(--border)] pt-4">
           <h4 className="font-semibold">Run {run.id}</h4>
           <div className="flex gap-2" role="tablist">
-            {(['Overview', 'Results', 'Errors'] as const).map((value) => (
-              <button
-                key={value}
-                role="tab"
-                aria-selected={tab === value}
-                className={button}
-                onClick={() => changeTab(value)}
-              >
-                {value}
-              </button>
-            ))}
+            {(['Overview', 'Results', 'Errors', 'Compare'] as const).map(
+              (value) => (
+                <button
+                  key={value}
+                  role="tab"
+                  aria-selected={tab === value}
+                  className={button}
+                  onClick={() => changeTab(value)}
+                >
+                  {value}
+                </button>
+              ),
+            )}
           </div>
           {tab === 'Overview' && (
             <div role="tabpanel" className="space-y-2">
@@ -437,7 +444,18 @@ export function ExperimentRuns({
               {run.failure_summary && <p role="alert">{run.failure_summary}</p>}
             </div>
           )}
-          {tab !== 'Overview' && (
+          {tab === 'Compare' && (
+            <div role="tabpanel">
+              <RunComparison
+                tenantId={tenantId}
+                experimentId={experiment.id}
+                runId={run.id}
+                experimentName={experiment.name}
+                datasetName={experiment.dataset_name}
+              />
+            </div>
+          )}
+          {(tab === 'Results' || tab === 'Errors') && (
             <div role="tabpanel" className="space-y-3">
               {tab === 'Errors' && run.failure_summary && (
                 <p role="alert">Run failure: {run.failure_summary}</p>

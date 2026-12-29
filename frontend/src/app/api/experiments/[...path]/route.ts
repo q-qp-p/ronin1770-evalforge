@@ -30,8 +30,17 @@ function allowed(path: string[], method: string): boolean {
       method === 'GET' &&
       (path[5] === 'results' ||
         path[5] === 'combinations' ||
-        path[5] === 'summary')
+        path[5] === 'summary' ||
+        path[5] === 'items')
     );
+  if (
+    path.length === 8 &&
+    uuid.test(path[4]) &&
+    path[5] === 'items' &&
+    uuid.test(path[6]) &&
+    path[7] === 'comparison'
+  )
+    return method === 'GET';
   return (
     path.length === 7 &&
     uuid.test(path[4]) &&

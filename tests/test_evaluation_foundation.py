@@ -633,6 +633,44 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             ).status_code
             == 200
         )
+        comparison_path = (
+            f"{base}/experiments/{experiment}/runs/{run}/items/{run_item}/comparison"
+        )
+        assert client.get(comparison_path, headers=reviewer).status_code == 403
+        comparison = client.get(comparison_path, headers=viewer)
+        assert comparison.status_code == 200, comparison.text
+        assert comparison.json()["page_score_comparison_state"] == "insufficient_scores"
+        assert all(
+            column["evaluation_state"] == "awaiting_evaluation"
+            for column in comparison.json()["columns"]
+        )
+        assert all(
+            column["evaluations"] == [] for column in comparison.json()["columns"]
+        )
+        assert client.get(comparison_path, headers=owner).status_code == 200
+        assert (
+            client.get(
+                comparison_path.replace(str(run_item), str(uuid4())), headers=viewer
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                comparison_path.replace(str(tenant), str(uuid4())), headers=viewer
+            ).status_code
+            == 404
+        )
+        assert client.get(comparison_path + "?limit=1").status_code == 401
+        first_page = client.get(comparison_path + "?limit=1", headers=viewer).json()
+        assert len(first_page["columns"]) == 1 and first_page["total"] == 2
+        assert first_page["page_score_comparison_state"] == "insufficient_scores"
+        assert (
+            client.get(comparison_path + "?limit=26", headers=viewer).status_code == 422
+        )
+        items_page = client.get(
+            f"{base}/experiments/{experiment}/runs/{run}/items", headers=viewer
+        ).json()
+        assert items_page["items"][0]["run_item_id"] == str(run_item)
         draft = asyncio.run(
             client._request(
                 "PUT",
@@ -707,6 +745,11 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             json=payload,
         )
         assert submitted.status_code == 201, submitted.text
+        after_submission = client.get(comparison_path, headers=viewer).json()
+        assert after_submission["scored_column_count"] == 1
+        assert after_submission["evaluation_count"] == 1
+        assert after_submission["page_score_comparison_state"] == "insufficient_scores"
+        assert any(column["evaluations"] for column in after_submission["columns"])
         submitted_queue = client.get(
             f"{base}/evaluation-queue/tasks?status=submitted", headers=reviewer
         )

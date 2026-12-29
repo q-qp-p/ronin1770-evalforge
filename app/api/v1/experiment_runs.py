@@ -36,6 +36,7 @@ from app.tenancy.experiment_workflows import (
 )
 from app.tenancy.experiments import get_experiment
 from app.tenancy.permissions import Permission
+from app.tenancy.run_comparison import compare_run_item, list_run_items
 from app.tenancy.standalone_run_operations import (
     find as find_standalone,
 )
@@ -76,6 +77,71 @@ class RunResponse(BaseModel):
 
 class RunPage(BaseModel):
     items: list[RunResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class RunItemSummary(BaseModel):
+    run_item_id: UUID
+    dataset_item_id: UUID
+    ordinal: int
+    prompt: str
+
+
+class RunItemPage(BaseModel):
+    items: list[RunItemSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class SubmittedComparison(BaseModel):
+    submission_id: UUID
+    rubric_version_id: UUID
+    rubric_version: int
+    rubric_name: str
+    criteria: list[dict]
+    scores: list[dict]
+
+
+class ComparisonColumn(BaseModel):
+    run_model_id: UUID
+    experiment_model_id: UUID
+    provider_configuration_id: UUID | None
+    provider_name: str
+    model_name: str
+    response_id: UUID | None
+    execution_state: Literal[
+        "not_recorded", "pending", "running", "completed", "failed"
+    ]
+    response_text: str | None
+    attempt_count: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    total_tokens: int | None
+    latency_ms: int | None
+    error_code: str | None
+    error_message: str | None
+    evaluation_state: Literal["not_assigned", "awaiting_evaluation", "evaluated"]
+    evaluations: list[SubmittedComparison]
+
+
+class RunItemComparison(BaseModel):
+    run_id: UUID
+    run_status: str
+    run_item_id: UUID
+    dataset_item_id: UUID
+    ordinal: int
+    prompt: str
+    context: str | None
+    reference_response: str | None
+    columns: list[ComparisonColumn]
+    page_score_comparison_state: Literal[
+        "insufficient_scores", "not_directly_comparable", "comparable"
+    ]
+    scored_column_count: int
+    evaluation_count: int
     total: int
     limit: int
     offset: int
@@ -445,6 +511,48 @@ async def combinations(
         error_category,
     )
     return CombinationPage.model_validate(page)
+
+
+@router.get("/{run_id}/items", response_model=RunItemPage)
+async def run_items(
+    experiment_id: UUID,
+    run_id: UUID,
+    access: BrowserReader,
+    session: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> RunItemPage:
+    context = await access()
+    page = await asyncio.to_thread(
+        list_run_items, session, context, experiment_id, run_id, limit, offset
+    )
+    return RunItemPage.model_validate(page)
+
+
+@router.get(
+    "/{run_id}/items/{run_item_id}/comparison", response_model=RunItemComparison
+)
+async def run_item_comparison(
+    experiment_id: UUID,
+    run_id: UUID,
+    run_item_id: UUID,
+    access: BrowserReader,
+    session: DatabaseSession,
+    limit: Annotated[int, Query(ge=1, le=25)] = 10,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> RunItemComparison:
+    context = await access()
+    result = await asyncio.to_thread(
+        compare_run_item,
+        session,
+        context,
+        experiment_id,
+        run_id,
+        run_item_id,
+        limit,
+        offset,
+    )
+    return RunItemComparison.model_validate(result)
 
 
 @router.get("/{run_id}/summary", response_model=RunSummary)

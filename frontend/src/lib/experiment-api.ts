@@ -86,6 +86,74 @@ export type CombinationPage = {
   offset: number;
 };
 
+export type RunItemPage = {
+  items: {
+    run_item_id: string;
+    dataset_item_id: string;
+    ordinal: number;
+    prompt: string;
+  }[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type RunItemComparison = {
+  run_id: string;
+  run_status: ExperimentRun['status'];
+  run_item_id: string;
+  dataset_item_id: string;
+  ordinal: number;
+  prompt: string;
+  context: string | null;
+  reference_response: string | null;
+  columns: {
+    run_model_id: string;
+    experiment_model_id: string;
+    provider_configuration_id: string | null;
+    provider_name: string;
+    model_name: string;
+    response_id: string | null;
+    execution_state:
+      'not_recorded' | 'pending' | 'running' | 'completed' | 'failed';
+    response_text: string | null;
+    attempt_count: number | null;
+    input_tokens: number | null;
+    output_tokens: number | null;
+    total_tokens: number | null;
+    latency_ms: number | null;
+    error_code: string | null;
+    error_message: string | null;
+    evaluation_state: 'not_assigned' | 'awaiting_evaluation' | 'evaluated';
+    evaluations: {
+      submission_id: string;
+      rubric_version_id: string;
+      rubric_version: number;
+      rubric_name: string;
+      criteria: {
+        key: string;
+        label: string;
+        weight: number;
+        kind: string;
+        scale?: { min: number; max: number; step: number } | null;
+        options?: { id: string; label: string }[] | null;
+      }[];
+      scores: {
+        criterion_key: string;
+        value?: string | number | null;
+        selected_option_id?: string;
+      }[];
+    }[];
+  }[];
+  page_score_comparison_state:
+    'insufficient_scores' | 'not_directly_comparable' | 'comparable';
+  scored_column_count: number;
+  evaluation_count: number;
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type RunSummary = {
   dataset_item_count: number;
   models: {

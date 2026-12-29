@@ -76,6 +76,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.restoreAllMocks();
+  window.history.replaceState(null, '', '/');
 });
 
 it('shows persisted progress and snapshot based failed combinations with filters', async () => {
@@ -95,10 +96,9 @@ it('shows persisted progress and snapshot based failed combinations with filters
   );
   expect(await screen.findByText('Progress: 50%')).toBeTruthy();
   fireEvent.click(screen.getByRole('tab', { name: 'Results' }));
-  expect(await screen.findByText('Prompt: Original prompt')).toBeTruthy();
-  expect(screen.getByText('Context: Original context')).toBeTruthy();
-  expect(screen.getByText('Reference: Reference')).toBeTruthy();
-  expect(screen.getByText(/Attempts: 2/)).toBeTruthy();
+  expect(await screen.findByText('Item 1')).toBeTruthy();
+  expect(screen.getAllByText('OpenAI A').length).toBeGreaterThan(0);
+  expect(screen.getByText('timeout')).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Status'), {
     target: { value: 'failed' },
   });
