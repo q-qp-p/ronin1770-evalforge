@@ -24,6 +24,20 @@ def page_score_comparison_state(columns: list[dict]) -> str:
     return "comparable" if len(versions) == 1 else "not_directly_comparable"
 
 
+def metric_availability(
+    response: ModelResponse | None, run_status: str
+) -> dict[str, str]:
+    state = response.status if response else run_status
+    return {
+        field: "recorded"
+        if response is not None and getattr(response, field) is not None
+        else "pending"
+        if state in ("pending", "running")
+        else "unavailable"
+        for field in ("input_tokens", "output_tokens", "total_tokens", "latency_ms")
+    }
+
+
 def list_run_items(
     session: Session,
     context: TenantContext,
@@ -177,6 +191,7 @@ def compare_run_item(
                 "provider_configuration_id": model.provider_configuration_id,
                 "provider_name": model.provider_name,
                 "model_name": model.model_name,
+                "parameters": model.parameters,
                 "response_id": response.id if response else None,
                 "execution_state": response.status if response else "not_recorded",
                 "response_text": response.response_text if response else None,
@@ -185,6 +200,7 @@ def compare_run_item(
                 "output_tokens": response.output_tokens if response else None,
                 "total_tokens": response.total_tokens if response else None,
                 "latency_ms": response.latency_ms if response else None,
+                "metric_availability": metric_availability(response, run.status),
                 "error_code": error_code,
                 "error_message": error_message,
                 "evaluation_state": "evaluated"

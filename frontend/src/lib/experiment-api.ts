@@ -113,6 +113,7 @@ export type RunItemComparison = {
     provider_configuration_id: string | null;
     provider_name: string;
     model_name: string;
+    parameters: Record<string, unknown>;
     response_id: string | null;
     execution_state:
       'not_recorded' | 'pending' | 'running' | 'completed' | 'failed';
@@ -122,6 +123,10 @@ export type RunItemComparison = {
     output_tokens: number | null;
     total_tokens: number | null;
     latency_ms: number | null;
+    metric_availability: Record<
+      'input_tokens' | 'output_tokens' | 'total_tokens' | 'latency_ms',
+      'recorded' | 'pending' | 'unavailable' | 'not_applicable'
+    >;
     error_code: string | null;
     error_message: string | null;
     evaluation_state: 'not_assigned' | 'awaiting_evaluation' | 'evaluated';

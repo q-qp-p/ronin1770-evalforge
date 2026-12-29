@@ -111,6 +111,7 @@ class ComparisonColumn(BaseModel):
     provider_configuration_id: UUID | None
     provider_name: str
     model_name: str
+    parameters: dict
     response_id: UUID | None
     execution_state: Literal[
         "not_recorded", "pending", "running", "completed", "failed"
@@ -121,6 +122,10 @@ class ComparisonColumn(BaseModel):
     output_tokens: int | None
     total_tokens: int | None
     latency_ms: int | None
+    metric_availability: dict[
+        Literal["input_tokens", "output_tokens", "total_tokens", "latency_ms"],
+        Literal["recorded", "pending", "unavailable", "not_applicable"],
+    ]
     error_code: str | None
     error_message: str | None
     evaluation_state: Literal["not_assigned", "awaiting_evaluation", "evaluated"]

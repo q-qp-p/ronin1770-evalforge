@@ -367,6 +367,7 @@ def test_definition_hash_ignores_json_key_order():
 def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture):  # noqa: F811
     engine, runtime_sessions, prefix, user = evaluation_db_fixture
     owner_id, owner = user()
+    admin_id, admin = user()
     reviewer_id, reviewer = user()
     viewer_id, viewer = user()
     other_reviewer_id, other_reviewer = user()
@@ -379,6 +380,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
     base = f"/api/v1/tenants/{tenant}"
     membership_ids = {}
     for uid, role in (
+        (admin_id, "admin"),
         (reviewer_id, "evaluator"),
         (viewer_id, "viewer"),
         (other_reviewer_id, "evaluator"),
@@ -441,6 +443,7 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
                 experiment_model_id=uuid4(),
                 provider_name="Hidden provider",
                 model_name="Hidden model",
+                parameters={"temperature": 0.2},
             )
         )
         session.add(
@@ -463,6 +466,8 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
                 experiment_run_model_id=run_model,
                 status="completed",
                 response_text="Original response",
+                attempt_count=2,
+                input_tokens=0,
             )
         )
         session.add(
@@ -648,6 +653,16 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             column["evaluations"] == [] for column in comparison.json()["columns"]
         )
         assert client.get(comparison_path, headers=owner).status_code == 200
+        assert client.get(comparison_path, headers=admin).status_code == 200
+        columns = comparison.json()["columns"]
+        first = next(
+            column for column in columns if column["run_model_id"] == str(run_model)
+        )
+        assert first["parameters"] == {"temperature": 0.2}
+        assert first["attempt_count"] == 2
+        assert first["input_tokens"] == 0
+        assert first["metric_availability"]["input_tokens"] == "recorded"
+        assert first["metric_availability"]["output_tokens"] == "unavailable"
         assert (
             client.get(
                 comparison_path.replace(str(run_item), str(uuid4())), headers=viewer
@@ -660,9 +675,32 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             ).status_code
             == 404
         )
+        assert (
+            client.get(
+                comparison_path.replace(str(run), str(uuid4())), headers=viewer
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                comparison_path.replace(str(experiment), str(uuid4())), headers=viewer
+            ).status_code
+            == 404
+        )
         assert client.get(comparison_path + "?limit=1").status_code == 401
         first_page = client.get(comparison_path + "?limit=1", headers=viewer).json()
         assert len(first_page["columns"]) == 1 and first_page["total"] == 2
+        second_page = client.get(
+            comparison_path + "?limit=1&offset=1", headers=viewer
+        ).json()
+        assert (
+            second_page["columns"][0]["run_model_id"]
+            != first_page["columns"][0]["run_model_id"]
+        )
+        assert (
+            client.get(comparison_path + "?limit=1", headers=viewer).json()["columns"]
+            == first_page["columns"]
+        )
         assert first_page["page_score_comparison_state"] == "insufficient_scores"
         assert (
             client.get(comparison_path + "?limit=26", headers=viewer).status_code == 422
@@ -683,6 +721,10 @@ def test_database_lifecycle_and_identity_denial(client, evaluation_db_fixture): 
             )
         )
         assert draft.status_code == 200, draft.text
+        draft_comparison = client.get(comparison_path, headers=viewer).json()
+        assert all(
+            column["evaluations"] == [] for column in draft_comparison["columns"]
+        )
         draft_queue = client.get(
             f"{base}/evaluation-queue/tasks?status=in_progress", headers=reviewer
         )

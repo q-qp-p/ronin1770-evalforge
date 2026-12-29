@@ -1,8 +1,9 @@
 """P4-06 page compatibility and route contract."""
 
+from types import SimpleNamespace
 from uuid import uuid4
 
-from app.tenancy.run_comparison import page_score_comparison_state
+from app.tenancy.run_comparison import metric_availability, page_score_comparison_state
 
 
 def test_compatibility_counts_distinct_scored_columns():
@@ -39,3 +40,28 @@ def test_comparison_route_requires_auth(client):
         .replace(str(item), "{run_item_id}")
         in client.get("/openapi.json").json()["paths"]
     )
+
+
+def test_metric_availability_uses_persisted_values_and_execution_state():
+    fields = ("input_tokens", "output_tokens", "total_tokens", "latency_ms")
+    assert metric_availability(None, "running") == dict.fromkeys(fields, "pending")
+    assert metric_availability(None, "completed") == dict.fromkeys(
+        fields, "unavailable"
+    )
+    response = SimpleNamespace(
+        status="completed",
+        input_tokens=0,
+        output_tokens=None,
+        total_tokens=None,
+        latency_ms=12,
+    )
+    assert metric_availability(response, "completed") == {
+        "input_tokens": "recorded",
+        "output_tokens": "unavailable",
+        "total_tokens": "unavailable",
+        "latency_ms": "recorded",
+    }
+    response.status = "running"
+    assert metric_availability(response, "running")["output_tokens"] == "pending"
+    response.status = "failed"
+    assert metric_availability(response, "failed")["output_tokens"] == "unavailable"
