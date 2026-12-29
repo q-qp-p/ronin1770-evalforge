@@ -7,6 +7,7 @@ import json
 import math
 import secrets
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -123,6 +124,8 @@ class Criterion(BaseModel):
     allow_unable: bool = False
     require_rationale: bool = False
     guidance: str = Field(default="", max_length=2000)
+    normalization_min: float | None = None
+    normalization_max: float | None = None
 
     @model_validator(mode="after")
     def check_scale(self):
@@ -154,8 +157,20 @@ class Criterion(BaseModel):
                 if option["id"] in ids:
                     raise ValueError("Duplicate labeled option ID")
                 ids.add(option["id"])
+            if self.normalization_min is not None or self.normalization_max is not None:
+                if (
+                    self.normalization_min is None
+                    or self.normalization_max is None
+                    or not math.isfinite(self.normalization_min)
+                    or not math.isfinite(self.normalization_max)
+                    or self.normalization_min >= self.normalization_max
+                    or any(not self.normalization_min <= o["value"] <= self.normalization_max for o in self.options)
+                ):
+                    raise ValueError("Invalid labeled normalization bounds")
         elif self.scale is not None or self.options is not None:
             raise ValueError("Pass/fail criterion cannot have a scale or options")
+        if self.kind != "labeled" and (self.normalization_min is not None or self.normalization_max is not None):
+            raise ValueError("Normalization bounds apply only to labeled criteria")
         return self
 
 
@@ -264,6 +279,7 @@ def validate_criteria(criteria: list[Criterion]) -> None:
         not criteria
         or len({c.key for c in criteria}) != len(criteria)
         or sum(c.weight for c in criteria) != 100
+        or any(c.kind == "labeled" and (c.normalization_min is None or c.normalization_max is None) for c in criteria)
     ):
         fail(
             "invalid_rubric",
@@ -1471,6 +1487,8 @@ def blind_detail(
             "id": submission.id,
             "criteria": submission.scores,
             "feedback": submission.feedback,
+            "weighted_total": submission.weighted_total,
+            "weighted_total_reason": submission.weighted_total_reason,
             "submitted_at": submission.submitted_at,
         }
     return result
@@ -1814,6 +1832,45 @@ def stored_scores(version: RubricVersion, scores: list[Score]) -> list[dict]:
     return result
 
 
+def weighted_score(version: RubricVersion, scores: list[Score]) -> tuple[Decimal | None, str | None]:
+    """Calculate once from the assigned published definition and validated scores."""
+    criteria = {c["key"]: c for c in version.criteria}
+    numerator = Decimal(0)
+    denominator = Decimal(0)
+    for score in scores:
+        criterion = criteria[score.criterion_key]
+        if score.value in ("not_applicable", "unable_to_verify"):
+            return None, "SCORE_STATE_UNAVAILABLE"
+        kind = criterion["kind"]
+        if kind == "pass_fail":
+            normalized = Decimal(100 if score.value == "pass" else 0)
+        else:
+            if kind == "labeled":
+                lower = criterion.get("normalization_min")
+                upper = criterion.get("normalization_max")
+                if lower is None or upper is None:
+                    return None, "LEGACY_LABEL_BOUNDS_UNAVAILABLE"
+                option = next(o for o in criterion["options"] if o["id"] == score.selected_option_id)
+                value = option["value"]
+            else:
+                lower = criterion["scale"]["min"]
+                upper = criterion["scale"]["max"]
+                value = score.value
+            try:
+                low, high, selected = (Decimal(str(v)) for v in (lower, upper, value))
+            except (InvalidOperation, ValueError):
+                return None, "INVALID_NORMALIZATION_RANGE"
+            if not all(v.is_finite() for v in (low, high, selected)) or high <= low or not low <= selected <= high:
+                return None, "INVALID_NORMALIZATION_RANGE"
+            normalized = Decimal(100) * (selected - low) / (high - low)
+        weight = Decimal(str(criterion["weight"]))
+        numerator += weight * normalized
+        denominator += weight
+    if not denominator:
+        return None, "NO_ELIGIBLE_SCORES"
+    return (numerator / denominator).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), None
+
+
 def _save_draft(
     session: Session,
     tenant_id: UUID,
@@ -1900,6 +1957,8 @@ def _submit(
                 "submission_id": previous.id,
                 "submitted_at": previous.submitted_at,
                 "status": "submitted",
+                "weighted_total": previous.weighted_total,
+                "weighted_total_reason": previous.weighted_total_reason,
             }
         fail("already_submitted", "Task has already been submitted.", 409)
     if task.state != "pending":
@@ -1916,6 +1975,7 @@ def _submit(
         fail("stale_revision", "Draft changed. Reload it.", 412)
     version = task_version(session, task)
     validate_scores(version, payload.criteria, final=True)
+    total, total_reason = weighted_score(version, payload.criteria)
     submission = EvaluationSubmission(
         id=uuid4(),
         tenant_id=tenant_id,
@@ -1923,6 +1983,8 @@ def _submit(
         author_id=user_id,
         scores=stored_scores(version, payload.criteria),
         feedback=payload.feedback,
+        weighted_total=total,
+        weighted_total_reason=total_reason,
         idempotency_key_hash=key_hash,
         body_hash=body_hash,
     )
@@ -1959,6 +2021,8 @@ def _submit(
         "submission_id": submission.id,
         "submitted_at": submission.submitted_at,
         "status": "submitted",
+        "weighted_total": total,
+        "weighted_total_reason": total_reason,
     }
 
 
@@ -2071,6 +2135,8 @@ async def history_detail(
             "submitted_at": row.submitted_at,
             "scores": row.scores,
             "feedback": row.feedback,
+            "weighted_total": row.weighted_total,
+            "weighted_total_reason": row.weighted_total_reason,
             **context,
         }
 

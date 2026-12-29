@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -13,6 +14,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -259,6 +261,8 @@ class EvaluationSubmission(UUIDPrimaryKeyMixin, Base):
     )
     scores: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
     feedback: Mapped[str | None] = mapped_column(Text)
+    weighted_total: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    weighted_total_reason: Mapped[str | None] = mapped_column(String(64))
     idempotency_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     body_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     submitted_at: Mapped[datetime] = mapped_column(

@@ -9,13 +9,18 @@ import {
   type QueueItem,
 } from '@/lib/evaluation-api';
 import { ApiError, errorMessage } from '@/lib/api';
+import { weightedPreview } from '@/lib/weighted-score';
 
 type Criterion = {
   key: string;
   label: string;
   kind: 'numeric' | 'pass_fail' | 'labeled';
   scale?: { min: number; max: number; step: number };
-  options?: { id: string; label: string; value: number }[];
+  options?: { id: string; label: string; value: number; description?: string }[];
+  weight: number;
+  required: boolean;
+  normalization_min?: number | null;
+  normalization_max?: number | null;
   guidance?: string;
   allow_na?: boolean;
   allow_unable?: boolean;
@@ -34,6 +39,7 @@ type Detail = {
   response_text: string;
   criteria: Criterion[];
   revision: number;
+  submission?: { weighted_total: string | number | null; weighted_total_reason: string | null };
   draft?: {
     criteria: {
       criterion_key: string;
@@ -56,6 +62,7 @@ export function ServerEvaluationWorkspace({
   const [detail, setDetail] = useState<Detail | null>(null);
   const [scores, setScores] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState('');
+  const [submittedTotal, setSubmittedTotal] = useState<{ weighted_total: string | number | null; weighted_total_reason: string | null } | null>(null);
   const [rationales, setRationales] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -185,6 +192,7 @@ export function ServerEvaluationWorkspace({
         feedback: data.draft?.feedback ?? '',
       });
       setDetail(data);
+      setSubmittedTotal(data.submission ?? null);
       setScores(
         Object.fromEntries(
           (data.draft?.criteria ?? []).map((score) => [
@@ -231,6 +239,7 @@ export function ServerEvaluationWorkspace({
           feedback: data.draft?.feedback ?? '',
         });
         setDetail(data);
+        setSubmittedTotal(data.submission ?? null);
         setScores(
           Object.fromEntries(
             (data.draft?.criteria ?? []).map((score) => [
@@ -252,9 +261,9 @@ export function ServerEvaluationWorkspace({
       .catch((cause) => setError(errorMessage(cause)));
   }, [tenantId, taskId]);
 
-  function scorePayload(includeEmpty: boolean) {
+  function scorePayload() {
     return detail!.criteria
-      .filter((criterion) => includeEmpty || scores[criterion.key])
+      .filter((criterion) => scores[criterion.key] !== undefined && scores[criterion.key] !== '')
       .map((criterion) => {
         const value = scores[criterion.key];
         const rationale = rationales[criterion.key] ?? null;
@@ -286,7 +295,7 @@ export function ServerEvaluationWorkspace({
         tenantId,
         `evaluation-queue/tasks/${encodeURIComponent(taskId)}/draft`,
         jsonRequest('PUT', {
-          criteria: scorePayload(false),
+          criteria: scorePayload(),
           feedback,
           expected_draft_revision: detail.draft?.revision ?? 0,
         }),
@@ -310,13 +319,13 @@ export function ServerEvaluationWorkspace({
     if (!detail) return;
     setBusy(true);
     try {
-      await evaluationRequest(
+      const submitted = await evaluationRequest<{ weighted_total: string | number | null; weighted_total_reason: string | null }>(
         tenantId,
         `evaluation-queue/tasks/${encodeURIComponent(taskId)}/submissions`,
         jsonRequest(
           'POST',
           {
-            criteria: scorePayload(true),
+            criteria: scorePayload(),
             feedback,
             expected_draft_revision: detail.draft?.revision ?? 0,
             expected_task_revision: detail.revision,
@@ -324,6 +333,7 @@ export function ServerEvaluationWorkspace({
           replayKey.current,
         ),
       );
+      setSubmittedTotal(submitted);
       setDetail({ ...detail, status: 'submitted' });
       baseline.current = currentForm;
       setError('');
@@ -342,6 +352,14 @@ export function ServerEvaluationWorkspace({
       </p>
     );
   if (!detail) return <p role="status">Loading evaluation…</p>;
+  const preview = weightedPreview(detail.criteria, scores);
+  const total = detail.status === 'submitted'
+    ? submittedTotal?.weighted_total == null ? null : Number(submittedTotal.weighted_total).toFixed(2)
+    : preview;
+  const legacyUnavailable = detail.criteria.some((criterion) =>
+    criterion.kind === 'labeled' && criterion.normalization_min == null && Boolean(scores[criterion.key]),
+  ) || submittedTotal?.weighted_total_reason === 'LEGACY_LABEL_BOUNDS_UNAVAILABLE';
+  const missingRequired = detail.criteria.filter((criterion) => criterion.required && !scores[criterion.key]);
   const taskHref = (item: QueueItem) =>
     item.status === 'submitted' && item.submission_id
       ? `/t/${encodeURIComponent(tenantId)}/evaluations/history/${encodeURIComponent(item.submission_id)}`
@@ -483,18 +501,40 @@ export function ServerEvaluationWorkspace({
           tabIndex={0}
           className={`${activeTab === 'rubric' ? '' : 'hidden'} min-w-0 md:block md:max-h-[calc(100vh-13rem)] md:overflow-y-auto`}
         >
+          <p role="status">{detail.status === 'submitted' ? 'Weighted total' : 'Provisional weighted total'}: {total == null ? '—' : `${total}%`}</p>
+          {detail.status !== 'submitted' && missingRequired.length > 0 && <p role="status">Incomplete: {missingRequired.length} required score{missingRequired.length === 1 ? '' : 's'} missing.</p>}
+          {total == null && legacyUnavailable && <p>Weighted total unavailable for this rubric version.</p>}
           {detail.status === 'submitted' ? (
             <p role="status">Evaluation submitted.</p>
           ) : (
             <div className="panel min-w-0 space-y-4 p-4">
               <h2 className="font-bold">Rubric</h2>
               {detail.criteria.map((criterion) => (
-                <label className="block" key={criterion.key}>
+                <div className="block" key={criterion.key}>
                   <strong>{criterion.label}</strong>
+                  <span> · {criterion.weight}% · {criterion.required ? 'Required' : 'Optional'}</span>
                   {criterion.guidance && <p>{criterion.guidance}</p>}
-                  <select
+                  {criterion.kind === 'numeric' && criterion.scale && <p>Scale: {criterion.scale.min} to {criterion.scale.max}</p>}
+                  {criterion.kind === 'labeled' && criterion.options?.some((option) => option.description) &&
+                    <ul>{criterion.options.map((option) => <li key={option.id}>{option.label}: {option.description}</li>)}</ul>}
+                  {criterion.kind === 'numeric' && criterion.scale && !criterion.allow_na && !criterion.allow_unable &&
+                   (criterion.scale.max - criterion.scale.min) / criterion.scale.step <= 5 ? (
+                    <fieldset className="mt-2 flex flex-wrap gap-3" aria-label={criterion.label}>
+                      <legend className="sr-only">{criterion.label} score</legend>
+                      {Array.from({ length: Math.floor((criterion.scale.max - criterion.scale.min) / criterion.scale.step) + 1 },
+                        (_, i) => criterion.scale!.min + i * criterion.scale!.step).map((value) => (
+                        <label className="flex items-center gap-1" key={value}>
+                          <input type="radio" name={`score-${criterion.key}`} value={value}
+                            checked={scores[criterion.key] === String(value)}
+                            onChange={() => setScores({ ...scores, [criterion.key]: String(value) })}
+                            className="focus-visible:outline-2 focus-visible:outline-offset-2" />
+                          {value}
+                        </label>
+                      ))}
+                    </fieldset>
+                  ) : <select
                     aria-label={criterion.label}
-                    className="mt-1 block w-full rounded border p-2"
+                    className="mt-1 block w-full rounded border p-2 focus-visible:outline-2 focus-visible:outline-offset-2"
                     value={scores[criterion.key] ?? ''}
                     onChange={(event) =>
                       setScores({
@@ -539,7 +579,7 @@ export function ServerEvaluationWorkspace({
                     {criterion.allow_unable && (
                       <option value="unable_to_verify">Unable to verify</option>
                     )}
-                  </select>
+                  </select>}
                   {criterion.require_rationale && (
                     <textarea
                       className="mt-2 block w-full rounded border p-2"
@@ -553,7 +593,7 @@ export function ServerEvaluationWorkspace({
                       }
                     />
                   )}
-                </label>
+                </div>
               ))}
               <label className="block">
                 Feedback
@@ -610,8 +650,8 @@ export function ServerEvaluationWorkspace({
               busy ||
               detail.criteria.some(
                 (criterion) =>
-                  !scores[criterion.key] ||
-                  (criterion.require_rationale &&
+                  (criterion.required && !scores[criterion.key]) ||
+                  (Boolean(scores[criterion.key]) && criterion.require_rationale &&
                     !rationales[criterion.key]?.trim()),
               )
             }

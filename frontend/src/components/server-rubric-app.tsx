@@ -19,7 +19,9 @@ type Criterion = {
   weight: number;
   required: boolean;
   scale?: { min: number; max: number; step: number };
-  options?: { id: string; label: string; value: number }[];
+  options?: { id: string; label: string; value: number; description?: string }[];
+  normalization_min?: number | null;
+  normalization_max?: number | null;
   allow_na: boolean;
   allow_unable: boolean;
   require_rationale: boolean;
@@ -353,6 +355,8 @@ export function ServerRubricApp({
                                           },
                                         ]
                                       : undefined,
+                                  normalization_min: e.target.value === 'labeled' ? 0 : undefined,
+                                  normalization_max: e.target.value === 'labeled' ? 1 : undefined,
                                 }
                               : c,
                           ),
@@ -364,6 +368,20 @@ export function ServerRubricApp({
                       <option value="labeled">Low/high</option>
                     </select>
                   </label>
+                  {criterion.kind === 'labeled' && (
+                    <div className="flex flex-wrap gap-3">
+                      <label>Normalization minimum
+                        <input type="number" step="any" className="block border p-2"
+                          value={criterion.normalization_min ?? ''}
+                          onChange={(e) => setCriteria(criteria.map((c, i) => i === index ? { ...c, normalization_min: e.target.value === '' ? null : Number(e.target.value) } : c))} />
+                      </label>
+                      <label>Normalization maximum
+                        <input type="number" step="any" className="block border p-2"
+                          value={criterion.normalization_max ?? ''}
+                          onChange={(e) => setCriteria(criteria.map((c, i) => i === index ? { ...c, normalization_max: e.target.value === '' ? null : Number(e.target.value) } : c))} />
+                      </label>
+                    </div>
+                  )}
                 </div>
               ))}
               <div className="flex flex-wrap gap-3">

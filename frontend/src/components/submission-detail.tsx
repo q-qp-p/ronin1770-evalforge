@@ -27,6 +27,8 @@ type Submission = {
   criteria?: Criterion[];
   scores?: SubmittedScore[];
   feedback?: string | null;
+  weighted_total?: string | number | null;
+  weighted_total_reason?: string | null;
 };
 
 function scoreLabel(score: SubmittedScore, criterion: Criterion): string {
@@ -135,6 +137,9 @@ export function SubmissionDetail({
       <p>
         {detail.rubric.name} · version {detail.rubric.version}
       </p>
+      <p>Weighted total: {detail.weighted_total == null ? '—' : `${Number(detail.weighted_total).toFixed(2)}%`}</p>
+      {detail.weighted_total_reason === 'LEGACY_LABEL_BOUNDS_UNAVAILABLE' &&
+        <p>Weighted total unavailable for this rubric version.</p>}
       <p className="text-sm">
         Structured model and provider details are hidden. Prompt and response
         text may identify a model.
