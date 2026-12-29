@@ -734,6 +734,48 @@ async def archive_rubric(
     return await asyncio.to_thread(archive)
 
 
+@router.post("/rubrics/{rubric_id}/discard")
+async def discard_draft_rubric(
+    tenant_id: UUID,
+    rubric_id: UUID,
+    payload: PublishRequest,
+    user: CurrentUser,
+    access: ManagerRubric,
+    session: DatabaseSession,
+):
+    await access()
+
+    def discard() -> dict:
+        row = get_row(session, Rubric, tenant_id, rubric_id, lock=True)
+        published = session.scalar(
+            select(RubricVersion.id)
+            .where(RubricVersion.tenant_id == tenant_id, RubricVersion.rubric_id == rubric_id)
+            .limit(1)
+        )
+        if published is not None:
+            fail("rubric_published", "This rubric has a published version and cannot be discarded.", 409)
+        if row.revision != payload.expected_revision:
+            fail("stale_revision", "The draft changed. Reload it before discarding.", 412)
+        record_event(
+            session,
+            action="rubric.discard",
+            resource_type="rubric",
+            resource_id=row.id,
+            tenant_id=tenant_id,
+            user_id=user.id,
+            status="success",
+        )
+        session.delete(row)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            fail("rubric_referenced", "This draft is referenced by another record and cannot be discarded.", 409)
+        return {"status": "discarded"}
+
+    return await asyncio.to_thread(discard)
+
+
 def neutral_label(position: int) -> str:
     letters = ""
     while position:

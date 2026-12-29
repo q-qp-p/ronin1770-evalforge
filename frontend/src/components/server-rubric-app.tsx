@@ -210,6 +210,30 @@ export function ServerRubricApp({
       setBusy(false);
     }
   }
+  async function discardDraft() {
+    if (!rubric || !window.confirm('Discard this draft rubric permanently? This cannot be undone.')) return;
+    setBusy(true);
+    try {
+      await evaluationRequest(
+        tenantId,
+        `rubrics/${encodeURIComponent(id)}/discard`,
+        jsonRequest('POST', { expected_revision: rubric.revision }),
+      );
+      router.push(base);
+    } catch (cause) {
+      const reason = cause instanceof ApiError
+        ? {
+            rubric_published: 'This rubric has a published version and cannot be discarded.',
+            rubric_referenced: 'This draft is referenced by another record and cannot be discarded.',
+            stale_revision: 'This draft changed. Reload it before discarding.',
+          }[cause.code ?? '']
+        : undefined;
+      setError(reason ?? errorMessage(cause));
+      setConflict(false);
+    } finally {
+      setBusy(false);
+    }
+  }
   if (!ready) return <p role="status">Loading rubrics…</p>;
   return (
     <section className="space-y-4">
@@ -422,6 +446,15 @@ export function ServerRubricApp({
                 >
                   Archive
                 </button>
+                {!versions.length && (
+                  <button
+                    className={actionButton}
+                    disabled={busy}
+                    onClick={() => void discardDraft()}
+                  >
+                    Discard draft
+                  </button>
+                )}
               </div>
             </div>
           )}
